@@ -5,9 +5,13 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 pub enum IocType {
     Ipv4,
-    Sha256,
-    Md5,
+    Ipv6,
+    Domain,
+    Email,
     Url,
+    Sha256,
+    Sha1,
+    Md5,
 }
 
 impl IocType {
@@ -15,9 +19,13 @@ impl IocType {
     pub fn as_str(self) -> &'static str {
         match self {
             IocType::Ipv4 => "ipv4",
-            IocType::Sha256 => "sha256",
-            IocType::Md5 => "md5",
+            IocType::Ipv6 => "ipv6",
+            IocType::Domain => "domain",
+            IocType::Email => "email",
             IocType::Url => "url",
+            IocType::Sha256 => "sha256",
+            IocType::Sha1 => "sha1",
+            IocType::Md5 => "md5",
         }
     }
 }
@@ -28,9 +36,9 @@ impl IocType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Suspicion {
-    /// Public routable IPv4 address.
+    /// Public routable IP address.
     External,
-    /// Private, loopback, link-local, or otherwise non-routable IPv4 address.
+    /// Private, loopback, link-local, or otherwise non-routable IP address.
     Local,
     /// URL whose host is a raw IPv4 address rather than a hostname.
     IpUrl,
@@ -73,4 +81,7 @@ pub enum OutputFormat {
     Json,
     Csv,
     Plain,
+    /// Human-readable Markdown report suitable for pasting into tickets/chats.
+    #[value(alias = "md")]
+    Markdown,
 }

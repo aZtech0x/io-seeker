@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
+### Added
+- `--format markdown` (alias `md`) for a self-contained, pastable report with
+  source, generation time (UTC, ISO 8601), tool version, summary, and grouped
+  indicator tables.
+- `--defang` to obfuscate indicators in plain/markdown output (`hxxps://`,
+  `[.]`, `[@]`, `[:]`) for safe sharing.
+- New indicators: domains, email addresses, IPv6 addresses, SHA-1 hashes, and
+  defanged IPv4 addresses.
+- Defanging support extended to `[dot]`, `(dot)`, `[@]`, `[at]`, `(at)`, and
+  case-insensitive `hxxp`/bracket markers.
+- Report metadata and handling guidance aligned with common Australian
+  Government / ASD ACSC incident-response and event-logging documentation
+  practices (UTC timestamps, provenance, validation caveat, classification/TLP
+  handling).
+
+### Changed
+- URLs now have trailing sentence punctuation trimmed and IPv6 values are
+  canonicalised/lowercased; hashes are lowercased for consistent counting.
+- Plain output groups include domains, email addresses, IPv6, and SHA-1.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added
@@ -43,7 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.4.0
 [0.3.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.3.0
 [0.2.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.2.0
 [0.1.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.1.0

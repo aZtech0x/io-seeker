@@ -29,6 +29,10 @@ struct Cli {
     /// Write output to this file instead of stdout
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
+
+    /// Defang indicators in plain/markdown output for safe sharing
+    #[arg(long)]
+    defang: bool,
 }
 
 fn main() -> Result<()> {
@@ -38,9 +42,22 @@ fn main() -> Result<()> {
     } else {
         scanner::scan_target(cli.target.as_deref())?
     };
+    let source = if cli.demo {
+        "built-in demo sample".to_string()
+    } else if let Some(path) = &cli.target {
+        path.display().to_string()
+    } else {
+        "stdin".to_string()
+    };
+    let meta = output::ReportMeta {
+        source,
+        generated_utc: output::utc_now_iso8601(),
+        tool_version: env!("CARGO_PKG_VERSION").to_string(),
+        defang: cli.defang,
+    };
     match &cli.output {
-        Some(path) => output::render_file(&iocs, &cli.format, path)?,
-        None => output::render(&iocs, &cli.format)?,
+        Some(path) => output::render_file(&iocs, &cli.format, path, &meta)?,
+        None => output::render(&iocs, &cli.format, &meta)?,
     }
     Ok(())
 }

@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, IsTerminal, Read};
+use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use walkdir::WalkDir;
@@ -19,7 +20,12 @@ const OVERLAP_BYTES: usize = 128;
 
 struct Patterns {
     ipv4: Regex,
+    ipv4_defanged: Regex,
+    ipv6: Regex,
+    domain: Regex,
+    email: Regex,
     sha256: Regex,
+    sha1: Regex,
     md5: Regex,
     url: Regex,
     url_defanged: Regex,
@@ -46,7 +52,23 @@ fn patterns() -> &'static Patterns {
             r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b",
         )
         .unwrap(),
+        ipv4_defanged: Regex::new(
+            r"(?i)\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\[\.\]|\(\.\)|\[dot\])){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b",
+        )
+        .unwrap(),
+        // Candidate IPv6 token; validated/canonicalised via `Ipv6Addr` in `normalize`.
+        ipv6: Regex::new(r"(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}").unwrap(),
+        // Domain candidate with optional defanged separators; TLD is validated in `normalize`.
+        domain: Regex::new(
+            r"(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.|\[\.\]|\(\.\)|\[dot\]))+[a-z]{2,24}\b",
+        )
+        .unwrap(),
+        email: Regex::new(
+            r"(?i)\b[a-z0-9._%+\-]+(?:@|\[@\]|\(at\)|\[at\])(?:[a-z0-9-]+(?:\.|\[\.\]|\(\.\)|\[dot\]))+[a-z]{2,24}\b",
+        )
+        .unwrap(),
         sha256: Regex::new(r"\b[a-fA-F0-9]{64}\b").unwrap(),
+        sha1: Regex::new(r"\b[a-fA-F0-9]{40}\b").unwrap(),
         md5: Regex::new(r"\b[a-fA-F0-9]{32}\b").unwrap(),
         url: Regex::new(r#"\b(?:https?|hxxps?)://[^\s\x00-\x1f"'<>]+"#).unwrap(),
         // Only match schemas with a bracketed separator (e.g. `hxxp[:]//`) so
@@ -54,6 +76,174 @@ fn patterns() -> &'static Patterns {
         url_defanged: Regex::new(r#"\b(?:https?|hxxps?)\[:\]+/+[^\s\x00-\x1f"'<>]+"#).unwrap(),
     })
 }
+
+/// Curated set of real/reserved TLDs used to keep domain extraction from
+/// flagging filenames (`.txt`, `.py`, `.md`, `.zip`, ...) as domains.
+const ALLOWED_TLDS: &[&str] = &[
+    "com",
+    "net",
+    "org",
+    "edu",
+    "gov",
+    "mil",
+    "int",
+    "info",
+    "biz",
+    "name",
+    "pro",
+    "xyz",
+    "online",
+    "site",
+    "club",
+    "shop",
+    "store",
+    "app",
+    "dev",
+    "cloud",
+    "tech",
+    "website",
+    "space",
+    "host",
+    "press",
+    "link",
+    "click",
+    "work",
+    "email",
+    "support",
+    "solutions",
+    "services",
+    "systems",
+    "network",
+    "digital",
+    "agency",
+    "company",
+    "group",
+    "global",
+    "country",
+    "city",
+    "news",
+    "media",
+    "blog",
+    "wiki",
+    "page",
+    "art",
+    "design",
+    "studio",
+    "codes",
+    "tools",
+    "run",
+    "market",
+    "bid",
+    "loan",
+    "download",
+    "review",
+    "trade",
+    "date",
+    "party",
+    "racing",
+    "stream",
+    "fun",
+    "icu",
+    "buzz",
+    "rest",
+    "cafe",
+    "express",
+    "fyi",
+    "one",
+    "cool",
+    "life",
+    "live",
+    "love",
+    "lol",
+    "mom",
+    "dad",
+    "new",
+    "now",
+    "ooo",
+    "pub",
+    "rip",
+    "team",
+    "uno",
+    "vip",
+    "win",
+    "top",
+    "world",
+    "today",
+    "au",
+    "nz",
+    "us",
+    "uk",
+    "ca",
+    "ie",
+    "de",
+    "fr",
+    "es",
+    "it",
+    "pt",
+    "nl",
+    "be",
+    "ch",
+    "at",
+    "se",
+    "no",
+    "fi",
+    "dk",
+    "pl",
+    "cz",
+    "sk",
+    "hu",
+    "ro",
+    "bg",
+    "gr",
+    "tr",
+    "ru",
+    "ua",
+    "by",
+    "kz",
+    "in",
+    "pk",
+    "bd",
+    "lk",
+    "sg",
+    "my",
+    "id",
+    "th",
+    "vn",
+    "ph",
+    "jp",
+    "kr",
+    "tw",
+    "hk",
+    "cn",
+    "mo",
+    "br",
+    "ar",
+    "cl",
+    "co",
+    "mx",
+    "pe",
+    "za",
+    "ng",
+    "ke",
+    "eg",
+    "il",
+    "ae",
+    "sa",
+    "ir",
+    "iq",
+    "io",
+    "ai",
+    "gg",
+    "to",
+    "cc",
+    "ws",
+    "tv",
+    "me",
+    "onion",
+    "example",
+    "test",
+    "invalid",
+];
 
 /// Auto-detects whether input is stdin, a single file, or a directory
 pub fn scan_target(target: Option<&Path>) -> Result<Vec<ExtractedIoc>> {
@@ -134,6 +324,13 @@ fn classify(kind: IocType, value: &str, defanged: bool) -> Suspicion {
                 Suspicion::External
             }
         }
+        IocType::Ipv6 => {
+            if is_local_ipv6(value) {
+                Suspicion::Local
+            } else {
+                Suspicion::External
+            }
+        }
         IocType::Url => {
             if url_host_is_ipv4(value) {
                 Suspicion::IpUrl
@@ -162,6 +359,23 @@ fn is_local_ipv4(value: &str) -> bool {
     )
 }
 
+/// True for private, loopback, link-local, and other non-routable IPv6 literals.
+fn is_local_ipv6(value: &str) -> bool {
+    let Ok(ip) = value.parse::<Ipv6Addr>() else {
+        return false;
+    };
+    let o = ip.octets();
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (o[0] & 0xfe) == 0xfc // fc00::/7 unique local
+        || (o[0] == 0xfe && (o[1] & 0xc0) == 0x80) // fe80::/10 link-local
+        || (o[..10].iter().all(|&b| b == 0)
+            && o[10] == 0xff
+            && o[11] == 0xff
+            && is_local_ipv4(&format!("{}.{}.{}.{}", o[12], o[13], o[14], o[15])))
+}
+
 /// True when a URL's host is a raw IPv4 address (e.g. `http://1.2.3.4/x`).
 fn url_host_is_ipv4(value: &str) -> bool {
     let rest = match value.split_once("://") {
@@ -187,8 +401,10 @@ C2 server: hxxps://evil[.]example/beacon
 Backup:    http://198.51.100.20/gate
 IP:        203.0.113.42
 IP:        203.0.113.42
+IPv6:      2001:db8::1
 Malware MD5: d41d8cd98f00b204e9800998ecf8427e
 Payload SHA256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+Malware SHA1: da39a3ee5e6b4b0d3255bfef95601890afd80709
 Email contact: hunter@evil[.]example
 Bracketed web: hxxp[:]//bad[.]test/path
 ";
@@ -266,9 +482,14 @@ fn scan_slice(data: &[u8], base: u64, previous_end: u64) -> HashMap<(IocType, St
     let rules = [
         (IocType::Url, &p.url, false),
         (IocType::Url, &p.url_defanged, true),
+        (IocType::Domain, &p.domain, false),
+        (IocType::Email, &p.email, false),
         (IocType::Sha256, &p.sha256, false),
+        (IocType::Sha1, &p.sha1, false),
         (IocType::Md5, &p.md5, false),
         (IocType::Ipv4, &p.ipv4, false),
+        (IocType::Ipv4, &p.ipv4_defanged, true),
+        (IocType::Ipv6, &p.ipv6, false),
     ];
 
     for (kind, regex, is_defanged_pattern) in rules {
@@ -277,12 +498,16 @@ fn scan_slice(data: &[u8], base: u64, previous_end: u64) -> HashMap<(IocType, St
             if abs_end <= previous_end {
                 continue;
             }
-            let raw_bytes = mat.as_bytes();
-            let raw_str = String::from_utf8_lossy(raw_bytes);
+            if kind == IocType::Ipv6 && !ipv6_boundaries_ok(data, mat.start(), mat.end()) {
+                continue;
+            }
+            let raw_str = String::from_utf8_lossy(mat.as_bytes());
             // Defanged if it came from the bracketed-scheme pattern or the text
             // itself carried an obfuscation marker.
             let defanged = is_defanged_pattern || is_defanged_text(&raw_str);
-            let value = refang(&raw_str);
+            let Some(value) = normalize(kind, &raw_str) else {
+                continue;
+            };
             local_counts
                 .entry((kind, value))
                 .or_default()
@@ -292,22 +517,137 @@ fn scan_slice(data: &[u8], base: u64, previous_end: u64) -> HashMap<(IocType, St
     local_counts
 }
 
-/// Detect common defanging markers in raw matched text.
-fn is_defanged_text(raw: &str) -> bool {
-    raw.contains("[.]") || raw.contains("[:]") || raw.contains("(.)") || raw.contains("hxxp")
+/// Validate and canonicalise a raw regex match for the given IOC type.
+fn normalize(kind: IocType, raw: &str) -> Option<String> {
+    match kind {
+        IocType::Url => {
+            let v = refang(raw);
+            let trimmed = trim_url_punctuation(&v);
+            if trimmed.len() > 8 && trimmed.contains("://") {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        }
+        IocType::Ipv4 => {
+            let v = refang(raw);
+            if v.split('.').count() == 4 && v.split('.').all(|o| o.parse::<u8>().is_ok()) {
+                Some(v)
+            } else {
+                None
+            }
+        }
+        IocType::Ipv6 => raw.parse::<Ipv6Addr>().ok().map(|ip| ip.to_string()),
+        IocType::Domain => {
+            let v = refang(raw).to_ascii_lowercase();
+            if domain_tld_allowed(&v) {
+                Some(v)
+            } else {
+                None
+            }
+        }
+        IocType::Email => {
+            let v = refang(raw).to_ascii_lowercase();
+            let (local, domain) = v.rsplit_once('@')?;
+            if !local.is_empty() && domain.contains('.') && domain_tld_allowed(domain) {
+                Some(v)
+            } else {
+                None
+            }
+        }
+        IocType::Sha256 | IocType::Sha1 | IocType::Md5 => Some(raw.to_ascii_lowercase()),
+    }
 }
 
-/// Undo common IOC defanging used in threat reports: hxxp -> http, [.] -> ., and
-/// bracketed separators like `[:]`.
+fn domain_tld_allowed(domain: &str) -> bool {
+    let Some(tld) = domain.rsplit('.').next() else {
+        return false;
+    };
+    let tld = tld.to_ascii_lowercase();
+    tld.starts_with("xn--") || ALLOWED_TLDS.contains(&tld.as_str())
+}
+
+/// Strip trailing sentence punctuation from an extracted URL, keeping balanced
+/// trailing brackets (e.g. IPv6 host literals or parenthesised paths).
+fn trim_url_punctuation(mut v: &str) -> &str {
+    while let Some(last) = v.chars().last() {
+        let trim = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' => true,
+            ')' => v.matches(')').count() > v.matches('(').count(),
+            ']' => v.matches(']').count() > v.matches('[').count(),
+            '}' => v.matches('}').count() > v.matches('{').count(),
+            _ => false,
+        };
+        if !trim {
+            break;
+        }
+        v = &v[..v.len() - last.len_utf8()];
+    }
+    v
+}
+
+/// Reject partial IPv6 tokens (e.g. a match that starts mid-hex-run).
+fn ipv6_boundaries_ok(data: &[u8], start: usize, end: usize) -> bool {
+    let is_token = |b: u8| b.is_ascii_hexdigit() || b == b':';
+    if start > 0 && is_token(data[start - 1]) {
+        return false;
+    }
+    if end < data.len() && is_token(data[end]) {
+        return false;
+    }
+    true
+}
+
+/// Detect common defanging markers in raw matched text.
+fn is_defanged_text(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("[.]")
+        || lower.contains("[:]")
+        || lower.contains("(.)")
+        || lower.contains("[dot]")
+        || lower.contains("(dot)")
+        || lower.contains("[@]")
+        || lower.contains("[at]")
+        || lower.contains("(at)")
+        || lower.contains("hxxp")
+}
+
+/// Undo common IOC defanging used in threat reports, case-insensitively.
 fn refang(raw: &str) -> String {
-    // Normalize bracketed separators first so `hxxp[:]//` becomes `hxxp://`
-    // before the scheme replacement runs.
-    raw.replace("[.]", ".")
-        .replace("[:]", ":")
-        .replace("(.)", ".")
-        .replace("[://]", "://")
-        .replace("hxxps://", "https://")
-        .replace("hxxp://", "http://")
+    let mut s = raw.to_string();
+    for (from, to) in [
+        ("[.]", "."),
+        ("[:]", ":"),
+        ("(.)", "."),
+        ("[dot]", "."),
+        ("(dot)", "."),
+        ("[@]", "@"),
+        ("[at]", "@"),
+        ("(at)", "@"),
+        ("[://]", "://"),
+        ("hxxps://", "https://"),
+        ("hxxp://", "http://"),
+    ] {
+        s = replace_ci(&s, from, to);
+    }
+    s
+}
+
+/// ASCII case-insensitive replacement (needle must be lowercase ASCII).
+fn replace_ci(input: &str, needle: &str, replacement: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut last = 0;
+    let mut search = 0;
+    while let Some(found) = lower[search..].find(needle) {
+        let pos = search + found;
+        out.push_str(&input[last..pos]);
+        out.push_str(replacement);
+        last = pos + needle.len();
+        search = last;
+    }
+    out.push_str(&input[last..]);
+    out
 }
 
 fn merge_counts(
@@ -430,5 +770,72 @@ mod tests {
             .find(|i| i.value == "https://evil.example/beacon")
             .unwrap();
         assert_eq!(url.suspicion, Suspicion::Defanged);
+    }
+
+    #[test]
+    fn detects_domains_and_emails_but_not_filenames() {
+        let found =
+            scan_bytes(b"evil[.]example hunter@evil[.]example app.evil.com report.txt script.py");
+        assert!(found.contains_key(&(IocType::Domain, "evil.example".to_string())));
+        assert!(found.contains_key(&(IocType::Domain, "app.evil.com".to_string())));
+        assert!(found.contains_key(&(IocType::Email, "hunter@evil.example".to_string())));
+        assert!(
+            found
+                .get(&(IocType::Domain, "evil.example".to_string()))
+                .unwrap()
+                .defanged
+        );
+        assert!(
+            !found
+                .keys()
+                .any(|(k, v)| *k == IocType::Domain && (v == "report.txt" || v == "script.py"))
+        );
+    }
+
+    #[test]
+    fn detects_ipv6_and_sha1_and_rejects_non_ipv6_colons() {
+        let found = scan_bytes(
+            b"v6 2001:0DB8:0000:0000:0000:0000:0000:0001 sha1 da39a3ee5e6b4b0d3255bfef95601890afd80709",
+        );
+        assert!(found.contains_key(&(IocType::Ipv6, "2001:db8::1".to_string())));
+        assert!(found.contains_key(&(
+            IocType::Sha1,
+            "da39a3ee5e6b4b0d3255bfef95601890afd80709".to_string()
+        )));
+
+        let found = scan_bytes(b"time 12:34:56 mac aa:bb:cc:dd:ee:ff");
+        assert!(!found.keys().any(|(k, _)| *k == IocType::Ipv6));
+    }
+
+    #[test]
+    fn trims_trailing_url_punctuation() {
+        let found = scan_bytes(b"visit https://evil.example/a)., next");
+        assert!(found.contains_key(&(IocType::Url, "https://evil.example/a".to_string())));
+    }
+
+    #[test]
+    fn detects_defanged_ipv4() {
+        let found = scan_bytes(b"203[.]0[.]113[.]42");
+        let hit = found
+            .get(&(IocType::Ipv4, "203.0.113.42".to_string()))
+            .unwrap();
+        assert!(hit.defanged);
+    }
+
+    #[test]
+    fn classifies_ipv6_local_vs_external() {
+        assert!(is_local_ipv6("fe80::1"));
+        assert!(is_local_ipv6("fd00::1"));
+        assert!(!is_local_ipv6("2001:db8::1"));
+        assert_eq!(classify(IocType::Ipv6, "fe80::1", false), Suspicion::Local);
+        assert_eq!(
+            classify(IocType::Ipv6, "2001:db8::1", false),
+            Suspicion::External
+        );
+    }
+
+    #[test]
+    fn refang_is_case_insensitive() {
+        assert_eq!(refang("HXXPS://Evil[.]Example"), "https://Evil.Example");
     }
 }
