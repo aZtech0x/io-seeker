@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 ### Added
 - `--demo` flag to scan a built-in sample of defanged IOCs for a quick look at
   the output without providing input.
-
-## [0.1.1] - 2026-12-21
 
 ### Fixed
 - Running `io-seeker` with no target on an interactive terminal now prints a clear
@@ -28,6 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.1.1...HEAD
-[0.1.1]: https://github.com/aZtech0x/io-seeker/compare/v0.1.0...v0.1.1
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.2.0
 [0.1.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.1.0
