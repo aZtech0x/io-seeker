@@ -15,7 +15,12 @@ use std::path::PathBuf;
 )]
 struct Cli {
     /// File or directory to scan (omit to read from piped stdin)
+    #[arg(conflicts_with = "demo")]
     target: Option<PathBuf>,
+
+    /// Scan a built-in sample of defanged IOCs to see the output
+    #[arg(long)]
+    demo: bool,
 
     /// Output format
     #[arg(short, long, value_enum, default_value_t = OutputFormat::Plain)]
@@ -24,7 +29,11 @@ struct Cli {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let iocs = scanner::scan_target(cli.target.as_deref())?;
+    let iocs = if cli.demo {
+        scanner::scan_demo()
+    } else {
+        scanner::scan_target(cli.target.as_deref())?
+    };
     output::render(&iocs, &cli.format)?;
     Ok(())
 }

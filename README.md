@@ -33,6 +33,9 @@ cat report.txt | io-seeker
 # Output formats: plain (default), json, csv
 io-seeker report.txt --format json
 io-seeker report.txt --format csv
+
+# Try it instantly with a built-in sample
+io-seeker --demo
 ```
 
 ## Example output

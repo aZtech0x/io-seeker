@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `--demo` flag to scan a built-in sample of defanged IOCs for a quick look at
+  the output without providing input.
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

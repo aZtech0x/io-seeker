@@ -76,14 +76,35 @@ pub fn scan_target(target: Option<&Path>) -> Result<Vec<ExtractedIoc>> {
         Some(path) => anyhow::bail!("Target path does not exist: {}", path.display()),
     }
 
-    let mut final_list: Vec<ExtractedIoc> = counts
+    Ok(finalize(counts))
+}
+
+/// Convert raw counts into the sorted, user-facing IOC list.
+fn finalize(counts: HashMap<(IocType, String), usize>) -> Vec<ExtractedIoc> {
+    let mut list: Vec<ExtractedIoc> = counts
         .into_iter()
         .map(|((kind, value), count)| ExtractedIoc { kind, value, count })
         .collect();
-
     // Sort by highest hit count first, tie-break by kind name then value for stable output.
-    final_list.sort_by_key(|ioc| (Reverse(ioc.count), ioc.kind.as_str(), ioc.value.clone()));
-    Ok(final_list)
+    list.sort_by_key(|ioc| (Reverse(ioc.count), ioc.kind.as_str(), ioc.value.clone()));
+    list
+}
+
+/// Built-in sample text used by `--demo` so the tool can be tried without input.
+pub const DEMO_TEXT: &str = "\
+C2 server: hxxps://evil[.]example/beacon
+Backup:    http://198.51.100.20/gate
+IP:        203.0.113.42
+IP:        203.0.113.42
+Malware MD5: d41d8cd98f00b204e9800998ecf8427e
+Payload SHA256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+Email contact: hunter@evil[.]example
+Bracketed web: hxxp[:]//bad[.]test/path
+";
+
+/// Scan the built-in sample, returning the same sorted summary as `scan_target`.
+pub fn scan_demo() -> Vec<ExtractedIoc> {
+    finalize(scan_bytes(DEMO_TEXT.as_bytes()))
 }
 
 fn scan_file(path: &Path) -> Result<HashMap<(IocType, String), usize>> {
@@ -233,6 +254,19 @@ mod tests {
     fn counts_repeated_values() {
         let found = scan_bytes(b"1.2.3.4 1.2.3.4 1.2.3.4");
         assert_eq!(found.get(&(IocType::Ipv4, "1.2.3.4".to_string())), Some(&3));
+    }
+
+    #[test]
+    fn demo_extracts_expected_indicators() {
+        let iocs = scan_demo();
+        assert!(
+            iocs.iter()
+                .any(|i| i.kind == IocType::Url && i.value == "https://evil.example/beacon")
+        );
+        assert!(
+            iocs.iter()
+                .any(|i| i.kind == IocType::Ipv4 && i.value == "203.0.113.42" && i.count == 2)
+        );
     }
 
     #[test]
