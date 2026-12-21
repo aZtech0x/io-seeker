@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-21
+
+### Fixed
+- Running `io-seeker` with no target on an interactive terminal now prints a clear
+  error and exits instead of blocking forever waiting on stdin.
+
 ## [0.1.0] - 2026-12-21
 
 ### Added
@@ -18,5 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/aZtech0x/io-seeker/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.1.0
