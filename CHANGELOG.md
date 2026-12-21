@@ -18,5 +18,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aztech0x/io-seeker/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/aztech0x/io-seeker/releases/tag/v0.1.0
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.1.0
