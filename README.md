@@ -34,24 +34,48 @@ cat report.txt | io-seeker
 io-seeker report.txt --format json
 io-seeker report.txt --format csv
 
+# Write to a file instead of stdout (stdout is the default)
+io-seeker report.txt -o /path/to/iocs.json --format json
+
 # Try it instantly with a built-in sample
 io-seeker --demo
 ```
 
 ## Example output
 
+Plain output is grouped by indicator type and annotated with a heuristic
+`[tag]` for indicators worth a closer look (`[defanged]`, `[ip_url]`,
+`[external]`, `[local]`):
+
 ```
-$ echo 'visit hxxps://evil[.]example/a and 1.2.3.4' | io-seeker
-[url] https://evil.example/a (hits: 1)
-[ipv4] 1.2.3.4 (hits: 1)
+$ io-seeker --demo
+URLs (3)
+  http://198.51.100.20/gate    x1  [ip_url]
+  http://bad.test/path         x1  [defanged]
+  https://evil.example/beacon  x1  [defanged]
+
+IPv4 (2)
+  203.0.113.42   x2  [external]
+  198.51.100.20  x1  [external]
+
+SHA-256 (1)
+  e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  x1
+
+MD5 (1)
+  d41d8cd98f00b204e9800998ecf8427e  x1
 ```
+
+The `suspicion` tags are deterministic, offline heuristics (not reputation
+verdicts): `defanged` (obfuscated in the source), `ip_url` (URL host is a raw
+IPv4), `external` (public IPv4), `local` (private/loopback/link-local IPv4).
+Hash-only rows have no tag.
 
 JSON:
 
 ```json
 [
-  { "kind": "url", "value": "https://evil.example/a", "count": 1 },
-  { "kind": "ipv4", "value": "1.2.3.4", "count": 1 }
+  { "kind": "url", "value": "https://evil.example/a", "count": 1, "suspicion": "defanged" },
+  { "kind": "ipv4", "value": "1.2.3.4", "count": 1, "suspicion": "external" }
 ]
 ```
 

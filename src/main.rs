@@ -25,6 +25,10 @@ struct Cli {
     /// Output format
     #[arg(short, long, value_enum, default_value_t = OutputFormat::Plain)]
     format: OutputFormat,
+
+    /// Write output to this file instead of stdout
+    #[arg(short, long, value_name = "FILE")]
+    output: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -34,6 +38,9 @@ fn main() -> Result<()> {
     } else {
         scanner::scan_target(cli.target.as_deref())?
     };
-    output::render(&iocs, &cli.format)?;
+    match &cli.output {
+        Some(path) => output::render_file(&iocs, &cli.format, path)?,
+        None => output::render(&iocs, &cli.format)?,
+    }
     Ok(())
 }
