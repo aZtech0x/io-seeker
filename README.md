@@ -11,12 +11,20 @@ counting each unique indicator.
 | Type | Example |
 |---|---|
 | IPv4 address | `192.168.1.1` |
+| IPv6 address | `2001:db8::1` |
+| Domain / hostname | `evil.example` |
+| Email address | `hunter@evil.example` |
 | URL | `https://evil.example/payload?x=1` |
 | MD5 hash | `d41d8cd98f00b204e9800998ecf8427e` |
+| SHA-1 hash | `da39a3ee5e6b4b0d3255bfef95601890afd80709` |
 | SHA-256 hash | `e3b0c44298fc1c149afbf4c8996fb924...` |
 
-**Refanging:** `hxxp://` / `hxxps://`, `[.]`, `[:]`, `(.)` are normalized back to
-their real form before deduplication.
+**Refanging:** `hxxp://` / `hxxps://`, `[.]`, `[:]`, `(.)`, `[dot]`, `[@]`,
+`[at]` are normalized back to their real form before deduplication (matched
+case-insensitively).
+
+Domain extraction uses a curated TLD allowlist so filenames such as `report.txt`
+or `script.py` are not reported as domains.
 
 ## Usage
 
@@ -30,9 +38,13 @@ io-seeker ./samples
 # Read from stdin
 cat report.txt | io-seeker
 
-# Output formats: plain (default), json, csv
+# Output formats: plain (default), json, csv, markdown (alias: md)
 io-seeker report.txt --format json
 io-seeker report.txt --format csv
+io-seeker report.txt --format markdown -o report.md
+
+# Defang indicators in plain/markdown output for safe sharing
+io-seeker report.txt --format markdown --defang -o report.md
 
 # Write to a file instead of stdout (stdout is the default)
 io-seeker report.txt -o /path/to/iocs.json --format json
@@ -54,12 +66,25 @@ URLs (3)
   http://bad.test/path         x1  [defanged]
   https://evil.example/beacon  x1  [defanged]
 
+Domains (2)
+  evil.example  x2  [defanged]
+  bad.test      x1  [defanged]
+
+Email addresses (1)
+  hunter@evil.example  x1  [defanged]
+
 IPv4 (2)
   203.0.113.42   x2  [external]
   198.51.100.20  x1  [external]
 
+IPv6 (1)
+  2001:db8::1  x1  [external]
+
 SHA-256 (1)
   e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  x1
+
+SHA-1 (1)
+  da39a3ee5e6b4b0d3255bfef95601890afd80709  x1
 
 MD5 (1)
   d41d8cd98f00b204e9800998ecf8427e  x1
@@ -67,8 +92,55 @@ MD5 (1)
 
 The `suspicion` tags are deterministic, offline heuristics (not reputation
 verdicts): `defanged` (obfuscated in the source), `ip_url` (URL host is a raw
-IPv4), `external` (public IPv4), `local` (private/loopback/link-local IPv4).
+IPv4), `external` (public routable IP), `local` (private/loopback/link-local IP).
 Hash-only rows have no tag.
+
+### Markdown report for pasting into tickets or chat
+
+`--format markdown` (`md`) produces a self-contained report with source,
+generation time, tool version, a summary table, and grouped indicator tables:
+
+```md
+# IOC Report
+
+| Field | Value |
+|---|---|
+| Source | `report.txt` |
+| Generated (UTC) | `2026-12-21T23:49:49Z` |
+| Tool | io-seeker `0.4.0` |
+| Unique indicators | 12 |
+| Defanged | yes |
+
+> Suspicion labels are offline heuristics, not reputation verdicts. Validate
+> indicators before blocking or acting on them. ...
+
+## URLs
+
+| Indicator | Hits | Suspicion |
+|---|---:|---|
+| `hxxps://evil[.]example/beacon` | 1 | defanged |
+```
+
+## Documentation and handling practices
+
+The report format is designed with common Australian Government / ASD ACSC
+incident-response and event-logging documentation practices in mind:
+
+- **Time:** generation time is recorded in UTC using ISO 8601
+  (`YYYY-MM-DDTHH:MM:SSZ`).
+- **Provenance:** the input source and tool version are recorded in the report.
+- **Confidence vs. verdict:** `suspicion` labels are offline heuristics; the
+  report states they are not reputation verdicts and must be validated before
+  blocking or actioning.
+- **Safe sharing:** `--defang` obfuscates indicators (`hxxps://`, `[.]`, `[@]`,
+  `[:]`) so a report can be pasted into documentation without creating live
+  links; the report states to handle it per your organisation's
+  classification/TLP requirements.
+- **Evidence handling:** inputs are opened read-only and never modified; write
+  reports to a separate file with `-o`.
+
+This tool supports documentation; it does not replace your organisation's
+incident-response plan, classification markings, or reporting obligations.
 
 JSON:
 
