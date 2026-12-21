@@ -1,4 +1,4 @@
-use crate::models::{ExtractedIoc, IocType};
+use crate::models::{ExtractedIoc, IocType, Suspicion};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use regex::bytes::Regex;
@@ -25,6 +25,20 @@ struct Patterns {
     url_defanged: Regex,
 }
 
+/// Aggregated hit data for one unique `(kind, value)` indicator.
+#[derive(Debug, Default, Clone, Copy)]
+struct Hit {
+    count: usize,
+    defanged: bool,
+}
+
+impl Hit {
+    fn merge(&mut self, other: Hit) {
+        self.count += other.count;
+        self.defanged |= other.defanged;
+    }
+}
+
 fn patterns() -> &'static Patterns {
     static PATTERNS: OnceLock<Patterns> = OnceLock::new();
     PATTERNS.get_or_init(|| Patterns {
@@ -43,7 +57,7 @@ fn patterns() -> &'static Patterns {
 
 /// Auto-detects whether input is stdin, a single file, or a directory
 pub fn scan_target(target: Option<&Path>) -> Result<Vec<ExtractedIoc>> {
-    let mut counts: HashMap<(IocType, String), usize> = HashMap::new();
+    let mut counts: HashMap<(IocType, String), Hit> = HashMap::new();
 
     match target {
         None => {
@@ -72,7 +86,7 @@ pub fn scan_target(target: Option<&Path>) -> Result<Vec<ExtractedIoc>> {
                 .collect();
 
             // Scan all files across CPU cores in parallel
-            let results: Vec<HashMap<(IocType, String), usize>> = files
+            let results: Vec<HashMap<(IocType, String), Hit>> = files
                 .par_iter()
                 .filter_map(|file| scan_file(file).ok())
                 .collect();
@@ -88,14 +102,83 @@ pub fn scan_target(target: Option<&Path>) -> Result<Vec<ExtractedIoc>> {
 }
 
 /// Convert raw counts into the sorted, user-facing IOC list.
-fn finalize(counts: HashMap<(IocType, String), usize>) -> Vec<ExtractedIoc> {
+fn finalize(counts: HashMap<(IocType, String), Hit>) -> Vec<ExtractedIoc> {
     let mut list: Vec<ExtractedIoc> = counts
         .into_iter()
-        .map(|((kind, value), count)| ExtractedIoc { kind, value, count })
+        .map(|((kind, value), hit)| {
+            let suspicion = classify(kind, &value, hit.defanged);
+            ExtractedIoc {
+                kind,
+                value,
+                count: hit.count,
+                suspicion,
+            }
+        })
         .collect();
     // Sort by highest hit count first, tie-break by kind name then value for stable output.
     list.sort_by_key(|ioc| (Reverse(ioc.count), ioc.kind.as_str(), ioc.value.clone()));
     list
+}
+
+/// Deterministic, offline heuristic classification of an indicator.
+fn classify(kind: IocType, value: &str, defanged: bool) -> Suspicion {
+    // Defanged indicators came from obfuscated intel and are the most notable.
+    if defanged {
+        return Suspicion::Defanged;
+    }
+    match kind {
+        IocType::Ipv4 => {
+            if is_local_ipv4(value) {
+                Suspicion::Local
+            } else {
+                Suspicion::External
+            }
+        }
+        IocType::Url => {
+            if url_host_is_ipv4(value) {
+                Suspicion::IpUrl
+            } else {
+                Suspicion::None
+            }
+        }
+        _ => Suspicion::None,
+    }
+}
+
+/// True for private, loopback, link-local, and other non-routable IPv4 literals.
+fn is_local_ipv4(value: &str) -> bool {
+    let mut parts = value.split('.');
+    let (Some(a), Some(b), Some(_c), Some(_d)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Ok(a), Ok(b)) = (a.parse::<u8>(), b.parse::<u8>()) else {
+        return false;
+    };
+    matches!(
+        (a, b),
+        (10, _) | (172, 16..=31) | (192, 168) | (127, _) | (169, 254) | (0, _)
+    )
+}
+
+/// True when a URL's host is a raw IPv4 address (e.g. `http://1.2.3.4/x`).
+fn url_host_is_ipv4(value: &str) -> bool {
+    let rest = match value.split_once("://") {
+        Some((_scheme, rest)) => rest,
+        None => return false,
+    };
+    // Authority ends at the first path/query/fragment separator.
+    let host_port = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = host_port
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(host_port);
+    let host = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
+    host.split('.').count() == 4
+        && host
+            .split('.')
+            .all(|o| !o.is_empty() && o.parse::<u8>().is_ok())
 }
 
 /// Built-in sample text used by `--demo` so the tool can be tried without input.
@@ -115,7 +198,7 @@ pub fn scan_demo() -> Vec<ExtractedIoc> {
     finalize(scan_bytes(DEMO_TEXT.as_bytes()))
 }
 
-fn scan_file(path: &Path) -> Result<HashMap<(IocType, String), usize>> {
+fn scan_file(path: &Path) -> Result<HashMap<(IocType, String), Hit>> {
     let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -128,7 +211,7 @@ fn scan_file(path: &Path) -> Result<HashMap<(IocType, String), usize>> {
 /// Scan an arbitrary byte stream in bounded chunks, carrying an overlap window
 /// across boundaries so matches split between chunks are not detected twice and
 /// not lost. No `unsafe`.
-fn scan_reader<R: Read>(reader: &mut R) -> Result<HashMap<(IocType, String), usize>> {
+fn scan_reader<R: Read>(reader: &mut R) -> Result<HashMap<(IocType, String), Hit>> {
     let mut counts = HashMap::new();
     let mut chunk = vec![0u8; CHUNK_BYTES];
     let mut carry: Vec<u8> = Vec::with_capacity(OVERLAP_BYTES);
@@ -168,7 +251,7 @@ fn scan_reader<R: Read>(reader: &mut R) -> Result<HashMap<(IocType, String), usi
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-fn scan_bytes(data: &[u8]) -> HashMap<(IocType, String), usize> {
+fn scan_bytes(data: &[u8]) -> HashMap<(IocType, String), Hit> {
     // Whole-buffer scan: every match is new (previous_end = 0).
     scan_slice(data, 0, 0)
 }
@@ -176,29 +259,42 @@ fn scan_bytes(data: &[u8]) -> HashMap<(IocType, String), usize> {
 /// Scan `data`, which starts at absolute stream offset `base`, counting only
 /// matches whose absolute end offset is greater than `previous_end` (i.e. they
 /// were not already fully contained in a previously scanned window).
-fn scan_slice(data: &[u8], base: u64, previous_end: u64) -> HashMap<(IocType, String), usize> {
+fn scan_slice(data: &[u8], base: u64, previous_end: u64) -> HashMap<(IocType, String), Hit> {
     let p = patterns();
-    let mut local_counts = HashMap::new();
+    let mut local_counts: HashMap<(IocType, String), Hit> = HashMap::new();
 
     let rules = [
-        (IocType::Url, &p.url),
-        (IocType::Url, &p.url_defanged),
-        (IocType::Sha256, &p.sha256),
-        (IocType::Md5, &p.md5),
-        (IocType::Ipv4, &p.ipv4),
+        (IocType::Url, &p.url, false),
+        (IocType::Url, &p.url_defanged, true),
+        (IocType::Sha256, &p.sha256, false),
+        (IocType::Md5, &p.md5, false),
+        (IocType::Ipv4, &p.ipv4, false),
     ];
 
-    for (kind, regex) in rules {
+    for (kind, regex, is_defanged_pattern) in rules {
         for mat in regex.find_iter(data) {
             let abs_end = base + mat.end() as u64;
             if abs_end <= previous_end {
                 continue;
             }
-            let raw = refang(&String::from_utf8_lossy(mat.as_bytes()));
-            *local_counts.entry((kind, raw)).or_insert(0) += 1;
+            let raw_bytes = mat.as_bytes();
+            let raw_str = String::from_utf8_lossy(raw_bytes);
+            // Defanged if it came from the bracketed-scheme pattern or the text
+            // itself carried an obfuscation marker.
+            let defanged = is_defanged_pattern || is_defanged_text(&raw_str);
+            let value = refang(&raw_str);
+            local_counts
+                .entry((kind, value))
+                .or_default()
+                .merge(Hit { count: 1, defanged });
         }
     }
     local_counts
+}
+
+/// Detect common defanging markers in raw matched text.
+fn is_defanged_text(raw: &str) -> bool {
+    raw.contains("[.]") || raw.contains("[:]") || raw.contains("(.)") || raw.contains("hxxp")
 }
 
 /// Undo common IOC defanging used in threat reports: hxxp -> http, [.] -> ., and
@@ -215,11 +311,11 @@ fn refang(raw: &str) -> String {
 }
 
 fn merge_counts(
-    master: &mut HashMap<(IocType, String), usize>,
-    batch: HashMap<(IocType, String), usize>,
+    master: &mut HashMap<(IocType, String), Hit>,
+    batch: HashMap<(IocType, String), Hit>,
 ) {
-    for (key, count) in batch {
-        *master.entry(key).or_insert(0) += count;
+    for (key, hit) in batch {
+        master.entry(key).or_default().merge(hit);
     }
 }
 
@@ -261,7 +357,8 @@ mod tests {
     #[test]
     fn counts_repeated_values() {
         let found = scan_bytes(b"1.2.3.4 1.2.3.4 1.2.3.4");
-        assert_eq!(found.get(&(IocType::Ipv4, "1.2.3.4".to_string())), Some(&3));
+        let hit = found.get(&(IocType::Ipv4, "1.2.3.4".to_string()));
+        assert_eq!(hit.map(|h| h.count), Some(3));
     }
 
     #[test]
@@ -291,6 +388,47 @@ mod tests {
 
         let mut cursor = std::io::Cursor::new(data);
         let found = scan_reader(&mut cursor).unwrap();
-        assert_eq!(found.get(&(IocType::Sha256, sha)), Some(&1));
+        assert_eq!(found.get(&(IocType::Sha256, sha)).map(|h| h.count), Some(1));
+    }
+
+    #[test]
+    fn classifies_ipv4_local_vs_external() {
+        assert!(is_local_ipv4("10.0.0.5"));
+        assert!(is_local_ipv4("192.168.1.1"));
+        assert!(is_local_ipv4("127.0.0.1"));
+        assert!(!is_local_ipv4("8.8.8.8"));
+        assert_eq!(classify(IocType::Ipv4, "10.0.0.5", false), Suspicion::Local);
+        assert_eq!(
+            classify(IocType::Ipv4, "8.8.8.8", false),
+            Suspicion::External
+        );
+    }
+
+    #[test]
+    fn classifies_defanged_overrides_other_labels() {
+        assert_eq!(
+            classify(IocType::Ipv4, "8.8.8.8", true),
+            Suspicion::Defanged
+        );
+    }
+
+    #[test]
+    fn classifies_url_with_raw_ip_host() {
+        assert!(url_host_is_ipv4("http://1.2.3.4/x"));
+        assert!(!url_host_is_ipv4("http://example.com/x"));
+        assert_eq!(
+            classify(IocType::Url, "http://1.2.3.4/x", false),
+            Suspicion::IpUrl
+        );
+    }
+
+    #[test]
+    fn defanged_scan_marks_suspicion() {
+        let iocs = scan_demo();
+        let url = iocs
+            .iter()
+            .find(|i| i.value == "https://evil.example/beacon")
+            .unwrap();
+        assert_eq!(url.suspicion, Suspicion::Defanged);
     }
 }
