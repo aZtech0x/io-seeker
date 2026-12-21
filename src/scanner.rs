@@ -5,7 +5,7 @@ use regex::bytes::Regex;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use walkdir::WalkDir;
@@ -47,6 +47,14 @@ pub fn scan_target(target: Option<&Path>) -> Result<Vec<ExtractedIoc>> {
 
     match target {
         None => {
+            // With no target we read from stdin. If stdin is an interactive
+            // terminal (i.e. nothing is piped in), reading would block forever,
+            // so bail with a helpful message instead of hanging silently.
+            if io::stdin().is_terminal() {
+                anyhow::bail!(
+                    "no target given and stdin is a terminal; provide a file/directory path or pipe input (e.g. `cat file | io-seeker`)"
+                );
+            }
             // Stream piped stdin through the bounded chunk scanner.
             let stdin = io::stdin();
             let mut locked = stdin.lock();
