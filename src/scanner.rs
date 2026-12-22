@@ -34,9 +34,11 @@ pub enum ScanMode {
 struct Patterns {
     ipv4: Regex,
     ipv4_defanged: Regex,
+    ip_port: Regex,
     ipv6: Regex,
     domain: Regex,
     email: Regex,
+    cve: Regex,
     sha256: Regex,
     sha1: Regex,
     md5: Regex,
@@ -69,6 +71,11 @@ fn patterns() -> &'static Patterns {
             r"(?i)\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\[\.\]|\(\.\)|\[dot\])){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b",
         )
         .unwrap(),
+        // IPv4 with an explicit port, e.g. `203.0.113.9:8080`.
+        ip_port: Regex::new(
+            r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?):(\d{1,5})\b",
+        )
+        .unwrap(),
         // Candidate IPv6 token; validated/canonicalised via `Ipv6Addr` in `normalize`.
         ipv6: Regex::new(r"(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}").unwrap(),
         // Domain candidate with optional defanged separators; TLD is validated in `normalize`.
@@ -80,6 +87,8 @@ fn patterns() -> &'static Patterns {
             r"(?i)\b[a-z0-9._%+\-]+(?:@|\[@\]|\(at\)|\[at\])(?:[a-z0-9-]+(?:\.|\[\.\]|\(\.\)|\[dot\]))+[a-z]{2,24}\b",
         )
         .unwrap(),
+        // CVE identifiers, e.g. CVE-2021-44228.
+        cve: Regex::new(r"(?i)\bCVE-\d{4}-\d{4,7}\b").unwrap(),
         sha256: Regex::new(r"\b[a-fA-F0-9]{64}\b").unwrap(),
         sha1: Regex::new(r"\b[a-fA-F0-9]{40}\b").unwrap(),
         md5: Regex::new(r"\b[a-fA-F0-9]{32}\b").unwrap(),
@@ -392,6 +401,14 @@ fn classify(kind: IocType, value: &str, defanged: bool) -> Suspicion {
                 Suspicion::None
             }
         }
+        IocType::IpPort => {
+            let ip = value.rsplit_once(':').map(|(ip, _)| ip).unwrap_or(value);
+            if is_local_ipv4(ip) {
+                Suspicion::Local
+            } else {
+                Suspicion::External
+            }
+        }
         _ => Suspicion::None,
     }
 }
@@ -636,6 +653,8 @@ fn scan_text(
         (IocType::Url, &p.url_defanged, true),
         (IocType::Domain, &p.domain, false),
         (IocType::Email, &p.email, false),
+        (IocType::Cve, &p.cve, false),
+        (IocType::IpPort, &p.ip_port, false),
         (IocType::Sha256, &p.sha256, false),
         (IocType::Sha1, &p.sha1, false),
         (IocType::Md5, &p.md5, false),
@@ -763,7 +782,7 @@ fn normalize(kind: IocType, raw: &str, do_refang: bool) -> Option<String> {
             let v = deobfuscate(raw);
             let trimmed = trim_url_punctuation(&v);
             if trimmed.len() > 8 && trimmed.contains("://") {
-                Some(trimmed.to_string())
+                Some(canonicalise_url(trimmed))
             } else if !do_refang && raw.contains(":") {
                 Some(raw.to_string())
             } else {
@@ -784,6 +803,19 @@ fn normalize(kind: IocType, raw: &str, do_refang: bool) -> Option<String> {
             }
         }
         IocType::Ipv6 => raw.parse::<Ipv6Addr>().ok().map(|ip| ip.to_string()),
+        IocType::Cve => Some(raw.to_ascii_uppercase()),
+        IocType::IpPort => {
+            let v = deobfuscate(raw);
+            let (ip, port) = v.rsplit_once(':')?;
+            let port: u16 = port.parse().ok()?;
+            if ip.split('.').count() == 4 && ip.split('.').all(|o| o.parse::<u8>().is_ok()) {
+                Some(format!("{ip}:{port}"))
+            } else if !do_refang {
+                Some(raw.to_string())
+            } else {
+                None
+            }
+        }
         IocType::Domain => {
             let v = deobfuscate(raw).to_ascii_lowercase();
             if domain_tld_allowed(&v) {
@@ -807,6 +839,19 @@ fn normalize(kind: IocType, raw: &str, do_refang: bool) -> Option<String> {
         }
         IocType::Sha256 | IocType::Sha1 | IocType::Md5 => Some(raw.to_ascii_lowercase()),
     }
+}
+
+/// Lowercase the scheme and host of a URL so case-only variants dedupe to one
+/// indicator, while leaving the path/query untouched (it can be case-sensitive).
+fn canonicalise_url(v: &str) -> String {
+    let Some((scheme, rest)) = v.split_once("://") else {
+        return v.to_string();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    // Authority ends at the first '/', '?' or '#'.
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    format!("{scheme}://{}{tail}", authority.to_ascii_lowercase())
 }
 
 fn domain_tld_allowed(domain: &str) -> bool {
@@ -1194,5 +1239,42 @@ mod tests {
         let found = scan_slice(data, 0, 0, ScanMode::Raw, false);
         // The defanged IPv4 pattern still matches the raw text.
         assert!(found.contains_key(&(IocType::Ipv4, "203[.]0[.]113[.]42".to_string())));
+    }
+
+    #[test]
+    fn detects_cves_and_normalises_case() {
+        let found = scan_bytes(b"exploit for cve-2021-44228 and CVE-2022-1234");
+        assert!(found.contains_key(&(IocType::Cve, "CVE-2021-44228".to_string())));
+        assert!(found.contains_key(&(IocType::Cve, "CVE-2022-1234".to_string())));
+    }
+
+    #[test]
+    fn detects_ip_with_port() {
+        let found = scan_bytes(b"connect 203.0.113.9:8080 now");
+        let hit = found
+            .get(&(IocType::IpPort, "203.0.113.9:8080".to_string()))
+            .unwrap();
+        assert_eq!(hit.count, 1);
+    }
+
+    #[test]
+    fn urls_dedupe_case_insensitively_on_host_but_keep_path_case() {
+        let found = scan_bytes(b"http://EVIL.example/Path and http://evil.example/Path");
+        let hit = found
+            .get(&(IocType::Url, "http://evil.example/Path".to_string()))
+            .unwrap();
+        assert_eq!(hit.count, 2);
+        assert!(
+            !found
+                .keys()
+                .any(|(k, v)| *k == IocType::Url && v.contains("EVIL"))
+        );
+    }
+
+    #[test]
+    fn onion_addresses_are_detected_as_domains() {
+        let addr = "abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion";
+        let found = scan_bytes(addr.as_bytes());
+        assert!(found.contains_key(&(IocType::Domain, addr.to_string())));
     }
 }

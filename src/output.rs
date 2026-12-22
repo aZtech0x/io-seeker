@@ -12,12 +12,14 @@ pub struct ReportMeta {
     pub scan_mode: String,
 }
 
-const GROUPS: [(IocType, &str); 8] = [
+const GROUPS: [(IocType, &str); 10] = [
     (IocType::Url, "URLs"),
     (IocType::Domain, "Domains"),
     (IocType::Email, "Email addresses"),
     (IocType::Ipv4, "IPv4"),
+    (IocType::IpPort, "IPv4 with port"),
     (IocType::Ipv6, "IPv6"),
+    (IocType::Cve, "CVEs"),
     (IocType::Sha256, "SHA-256"),
     (IocType::Sha1, "SHA-1"),
     (IocType::Md5, "MD5"),
@@ -299,6 +301,7 @@ fn display_value(ioc: &ExtractedIoc, defang: bool) -> String {
 fn defang_value(value: &str, kind: IocType) -> String {
     match kind {
         IocType::Ipv6 => value.replace(':', "[:]"),
+        IocType::IpPort => value.replace('.', "[.]").replace(':', "[:]"),
         IocType::Ipv4 | IocType::Domain | IocType::Email | IocType::Url => {
             let mut v = value.replace('.', "[.]");
             if kind == IocType::Url {
@@ -313,7 +316,7 @@ fn defang_value(value: &str, kind: IocType) -> String {
             }
             v
         }
-        IocType::Sha256 | IocType::Sha1 | IocType::Md5 => value.to_string(),
+        IocType::Sha256 | IocType::Sha1 | IocType::Md5 | IocType::Cve => value.to_string(),
     }
 }
 
