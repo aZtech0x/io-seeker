@@ -1,5 +1,11 @@
 # io-seeker
 
+[![CI](https://github.com/aZtech0x/io-seeker/actions/workflows/ci.yml/badge.svg)](https://github.com/aZtech0x/io-seeker/actions/workflows/ci.yml)
+[![Release](https://github.com/aZtech0x/io-seeker/actions/workflows/release.yml/badge.svg)](https://github.com/aZtech0x/io-seeker/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/aZtech0x/io-seeker)](https://github.com/aZtech0x/io-seeker/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org)
+
 Fast, safe, multi-threaded **Indicator of Compromise (IOC) extractor** written in Rust.
 
 `io-seeker` scans text, files, or directories (or piped stdin) and extracts common
