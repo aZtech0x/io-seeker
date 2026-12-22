@@ -526,6 +526,13 @@ fn scan_pcap_file(
     Ok(counts)
 }
 
+/// Parse a PCAP file and return its per-flow packet/byte summary.
+pub fn scan_pcap_flows(path: &Path) -> Result<Vec<pcap::Flow>> {
+    let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
+    let findings = pcap::parse(file, pcap::Protocols::all())?;
+    Ok(findings.flow_list())
+}
+
 /// Scan an arbitrary byte stream in bounded chunks, carrying an overlap window
 /// across boundaries so matches split between chunks are not detected twice and
 /// not lost. No `unsafe`.

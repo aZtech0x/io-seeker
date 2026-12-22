@@ -81,6 +81,113 @@ pub fn render_to<W: Write>(
     Ok(())
 }
 
+/// Render a PCAP per-flow summary (unidirectional TCP/UDP flows) to stdout.
+pub fn render_flows(flows: &[crate::pcap::Flow], format: &OutputFormat) -> Result<()> {
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+    render_flows_to(&mut out, flows, format)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// Render a PCAP per-flow summary to `path`.
+pub fn render_flows_file(
+    flows: &[crate::pcap::Flow],
+    format: &OutputFormat,
+    path: &Path,
+) -> Result<()> {
+    let file = std::fs::File::create(path)
+        .with_context(|| format!("Failed to create {}", path.display()))?;
+    let mut out = BufWriter::new(file);
+    render_flows_to(&mut out, flows, format)?;
+    out.flush()?;
+    Ok(())
+}
+
+pub fn render_flows_to<W: Write>(
+    out: &mut W,
+    flows: &[crate::pcap::Flow],
+    format: &OutputFormat,
+) -> Result<()> {
+    match format {
+        OutputFormat::Json => {
+            #[derive(serde::Serialize)]
+            struct FlowJson<'a> {
+                proto: &'a str,
+                src: &'a str,
+                src_port: u16,
+                dst: &'a str,
+                dst_port: u16,
+                packets: usize,
+                bytes: usize,
+            }
+            let rows: Vec<FlowJson> = flows
+                .iter()
+                .map(|f| FlowJson {
+                    proto: f.proto,
+                    src: &f.src,
+                    src_port: f.src_port,
+                    dst: &f.dst,
+                    dst_port: f.dst_port,
+                    packets: f.packets,
+                    bytes: f.bytes,
+                })
+                .collect();
+            serde_json::to_writer_pretty(&mut *out, &rows)?;
+            writeln!(out)?;
+        }
+        OutputFormat::Csv => {
+            writeln!(out, "proto,src,src_port,dst,dst_port,packets,bytes")?;
+            for f in flows {
+                writeln!(
+                    out,
+                    "{},{},{},{},{},{},{}",
+                    f.proto, f.src, f.src_port, f.dst, f.dst_port, f.packets, f.bytes
+                )?;
+            }
+        }
+        OutputFormat::Plain => {
+            // Align source and destination endpoints into columns. IPv6
+            // addresses are bracketed so the port separator is unambiguous.
+            let endpoint = |ip: &str, port: u16| {
+                if ip.contains(':') {
+                    format!("[{ip}]:{port}")
+                } else {
+                    format!("{ip}:{port}")
+                }
+            };
+            let srcs: Vec<String> = flows.iter().map(|f| endpoint(&f.src, f.src_port)).collect();
+            let dsts: Vec<String> = flows.iter().map(|f| endpoint(&f.dst, f.dst_port)).collect();
+            let sw = srcs.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+            for ((f, s), d) in flows.iter().zip(&srcs).zip(&dsts) {
+                writeln!(
+                    out,
+                    "{:<3}  {:<sw$}  ->  {}  ({} pkts, {} bytes)",
+                    f.proto,
+                    s,
+                    d,
+                    f.packets,
+                    f.bytes,
+                    sw = sw
+                )?;
+            }
+        }
+        OutputFormat::Markdown => {
+            writeln!(out, "# Flow Summary\n")?;
+            writeln!(out, "| Proto | Source | Destination | Packets | Bytes |")?;
+            writeln!(out, "|---|---|---|---:|---:|")?;
+            for f in flows {
+                writeln!(
+                    out,
+                    "| {} | `{}:{}` | `{}:{}` | {} | {} |",
+                    f.proto, f.src, f.src_port, f.dst, f.dst_port, f.packets, f.bytes
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Grouped, human-readable plain output.
 fn render_plain<W: Write>(out: &mut W, iocs: &[ExtractedIoc], meta: &ReportMeta) -> Result<()> {
     for (kind, label) in GROUPS {
@@ -387,5 +494,30 @@ mod tests {
         assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_unix_utc(86_400), "1970-01-02T00:00:00Z");
         assert_eq!(format_unix_utc(951_782_400), "2000-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn renders_flows_in_plain_and_json() {
+        let flows = vec![crate::pcap::Flow {
+            proto: "TCP",
+            src: "192.168.1.5".into(),
+            src_port: 50001,
+            dst: "203.0.113.50".into(),
+            dst_port: 80,
+            packets: 2,
+            bytes: 140,
+        }];
+        let mut buf = Vec::new();
+        render_flows_to(&mut buf, &flows, &OutputFormat::Plain).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("192.168.1.5:50001"));
+        assert!(text.contains("203.0.113.50:80"));
+        assert!(text.contains("2 pkts"));
+
+        let mut buf = Vec::new();
+        render_flows_to(&mut buf, &flows, &OutputFormat::Csv).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.starts_with("proto,src,src_port,dst,dst_port,packets,bytes"));
+        assert!(text.contains("TCP,192.168.1.5,50001,203.0.113.50,80,2,140"));
     }
 }

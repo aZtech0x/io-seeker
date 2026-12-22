@@ -36,7 +36,9 @@ or `script.py` don't end up reported as domains.
 
 ## Install
 
-Grab a prebuilt Linux binary from the [releases page](https://github.com/aZtech0x/io-seeker/releases):
+Prebuilt binaries for Linux (x86_64, aarch64), macOS (Intel, Apple Silicon) and
+Windows are on the [releases page](https://github.com/aZtech0x/io-seeker/releases).
+For example on Linux:
 
 ```sh
 tar -xzf io-seeker-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz
@@ -181,6 +183,15 @@ payload a protocol parser doesn't consume is passed to the normal text scanner.
 `--pcap-protocols` narrows this to specific layers (`ip`, `dns`, `http`, `tls`);
 when set, unselected protocols aren't text-scanned either.
 
+To see the conversations instead of the indicators, use `--flows` — it prints a
+per-flow summary (proto, source/destination endpoints, packet and byte counts):
+
+```sh
+io-seeker capture.pcap --flows
+# TCP  192.168.1.5:50001  ->  203.0.113.50:80   (4 pkts, 712 bytes)
+# UDP  192.168.1.5:50000  ->  8.8.8.8:53        (1 pkts, 30 bytes)
+```
+
 **Filter the results**
 
 Once you've got a mix of indicator types, narrow things down from the CLI:
@@ -227,6 +238,7 @@ io-seeker report.txt --format json | jq '.[] | .value'
 | `--utf16` | Also detect UTF-16LE/BE strings (needs `--strings`) |
 | `--pcap` | Parse a PCAP/PCAPNG capture and extract protocol-level IOCs |
 | `--pcap-protocols <LAYERS>` | Restrict PCAP extraction to `ip`, `dns`, `http`, `tls` (default: all) |
+| `--flows` | Print a per-flow (TCP/UDP) summary instead of IOCs |
 | `--only <TYPE,...>` | Keep only these IOC types (e.g. `--only url,domain`) |
 | `--exclude <TYPE,...>` | Drop these IOC types (e.g. `--exclude domain,email`) |
 | `--min-count <N>` | Drop indicators seen fewer than N times |
@@ -257,6 +269,10 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
+
+## Contributing
+
+Issues and PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
