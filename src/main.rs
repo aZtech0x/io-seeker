@@ -62,6 +62,10 @@ struct Cli {
     /// Drop indicators seen fewer than this many times
     #[arg(long, default_value_t = 0)]
     min_count: usize,
+
+    /// Keep indicators exactly as written (do not refang hxxp/[.] etc.)
+    #[arg(long)]
+    no_refang: bool,
 }
 
 fn main() -> Result<()> {
@@ -79,7 +83,7 @@ fn main() -> Result<()> {
     let mut iocs = if cli.demo {
         scanner::scan_demo()
     } else {
-        scanner::scan_target(cli.target.as_deref(), mode)?
+        scanner::scan_target(cli.target.as_deref(), mode, !cli.no_refang)?
     };
     let filter = scanner::Filter {
         only: cli.only,

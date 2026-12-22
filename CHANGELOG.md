@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
+### Added
+- `--no-refang` to keep indicators exactly as written (no `hxxp`/`[.]`/`[@]`
+  normalisation), preserving the raw form and defanged suspicion tags.
+- Install instructions in the README (prebuilt release tarball and
+  `cargo install --git`).
+
+### Changed
+- Directory scans now report files and directories they couldn't read to stderr
+  instead of silently skipping them. stdout output is unchanged.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added
@@ -98,7 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.8.0
 [0.7.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.7.0
 [0.6.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.5.0

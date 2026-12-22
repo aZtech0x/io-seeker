@@ -259,7 +259,11 @@ const ALLOWED_TLDS: &[&str] = &[
 ];
 
 /// Auto-detects whether input is stdin, a single file, or a directory
-pub fn scan_target(target: Option<&Path>, mode: ScanMode) -> Result<Vec<ExtractedIoc>> {
+pub fn scan_target(
+    target: Option<&Path>,
+    mode: ScanMode,
+    refang: bool,
+) -> Result<Vec<ExtractedIoc>> {
     let mut counts: HashMap<(IocType, String), Hit> = HashMap::new();
 
     match target {
@@ -275,27 +279,35 @@ pub fn scan_target(target: Option<&Path>, mode: ScanMode) -> Result<Vec<Extracte
             // Stream piped stdin through the bounded chunk scanner.
             let stdin = io::stdin();
             let mut locked = stdin.lock();
-            merge_counts(&mut counts, scan_reader(&mut locked, mode)?);
+            merge_counts(&mut counts, scan_reader(&mut locked, mode, refang)?);
         }
         Some(path) if path.is_file() => {
-            merge_counts(&mut counts, scan_file(path, mode)?);
+            merge_counts(&mut counts, scan_file(path, mode, refang)?);
         }
         Some(path) if path.is_dir() => {
-            let files: Vec<PathBuf> = WalkDir::new(path)
-                .into_iter()
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().is_file())
-                .map(|e| e.into_path())
-                .collect();
+            let mut files: Vec<PathBuf> = Vec::new();
+            for entry in WalkDir::new(path) {
+                match entry {
+                    Ok(e) if e.file_type().is_file() => files.push(e.into_path()),
+                    Ok(_) => {}
+                    // Report directories we couldn't read rather than silently
+                    // missing their contents.
+                    Err(err) => eprintln!("io-seeker: skipped unreadable entry: {err}"),
+                }
+            }
 
-            // Scan all files across CPU cores in parallel
-            let results: Vec<HashMap<(IocType, String), Hit>> = files
+            // Scan all files across CPU cores in parallel. Collect both hits and
+            // any errors so unreadable files can be reported on stderr (keeping
+            // stdout clean) after the parallel phase.
+            let outcomes: Vec<Result<HashMap<(IocType, String), Hit>>> = files
                 .par_iter()
-                .filter_map(|file| scan_file(file, mode).ok())
+                .map(|file| scan_file(file, mode, refang))
                 .collect();
-
-            for map in results {
-                merge_counts(&mut counts, map);
+            for outcome in outcomes {
+                match outcome {
+                    Ok(map) => merge_counts(&mut counts, map),
+                    Err(err) => eprintln!("io-seeker: skipped file: {err}"),
+                }
             }
         }
         Some(path) => anyhow::bail!("Target path does not exist: {}", path.display()),
@@ -455,17 +467,17 @@ pub fn scan_demo() -> Vec<ExtractedIoc> {
     finalize(scan_bytes(DEMO_TEXT.as_bytes()))
 }
 
-fn scan_file(path: &Path, mode: ScanMode) -> Result<HashMap<(IocType, String), Hit>> {
+fn scan_file(path: &Path, mode: ScanMode, refang: bool) -> Result<HashMap<(IocType, String), Hit>> {
     let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Ok(HashMap::new());
     }
     if is_pcap_mode(mode, path)? {
-        return scan_pcap_file(path);
+        return scan_pcap_file(path, refang);
     }
     let mut reader = io::BufReader::with_capacity(CHUNK_BYTES, file);
-    scan_reader(&mut reader, mode)
+    scan_reader(&mut reader, mode, refang)
 }
 
 /// True when the mode is `Pcap`, or when the file starts with a PCAP magic
@@ -486,7 +498,7 @@ fn is_pcap_mode(mode: ScanMode, path: &Path) -> Result<bool> {
 }
 
 /// Parse a PCAP file, merging protocol-field hits and scanning payloads.
-fn scan_pcap_file(path: &Path) -> Result<HashMap<(IocType, String), Hit>> {
+fn scan_pcap_file(path: &Path, refang: bool) -> Result<HashMap<(IocType, String), Hit>> {
     let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
     let findings = pcap::parse(file, true)?;
     let mut counts: HashMap<(IocType, String), Hit> = HashMap::new();
@@ -499,7 +511,7 @@ fn scan_pcap_file(path: &Path) -> Result<HashMap<(IocType, String), Hit>> {
     // Also run the text scanner over each application payload for anything
     // the protocol parsers don't cover (e.g. URLs in SMTP or arbitrary data).
     for payload in &findings.payloads {
-        merge_counts(&mut counts, scan_text(payload, 0, 0, false));
+        merge_counts(&mut counts, scan_text(payload, 0, 0, false, refang));
     }
     Ok(counts)
 }
@@ -507,7 +519,11 @@ fn scan_pcap_file(path: &Path) -> Result<HashMap<(IocType, String), Hit>> {
 /// Scan an arbitrary byte stream in bounded chunks, carrying an overlap window
 /// across boundaries so matches split between chunks are not detected twice and
 /// not lost. No `unsafe`.
-fn scan_reader<R: Read>(reader: &mut R, mode: ScanMode) -> Result<HashMap<(IocType, String), Hit>> {
+fn scan_reader<R: Read>(
+    reader: &mut R,
+    mode: ScanMode,
+    refang: bool,
+) -> Result<HashMap<(IocType, String), Hit>> {
     let mut counts = HashMap::new();
     let mut chunk = vec![0u8; CHUNK_BYTES];
     let mut carry: Vec<u8> = Vec::with_capacity(OVERLAP_BYTES);
@@ -533,7 +549,7 @@ fn scan_reader<R: Read>(reader: &mut R, mode: ScanMode) -> Result<HashMap<(IocTy
         // It is new iff it ends beyond `previous_end`.
         merge_counts(
             &mut counts,
-            scan_slice(&window, carry_start, previous_end, mode),
+            scan_slice(&window, carry_start, previous_end, mode, refang),
         );
 
         previous_end = carry_start + window.len() as u64;
@@ -552,7 +568,7 @@ fn scan_reader<R: Read>(reader: &mut R, mode: ScanMode) -> Result<HashMap<(IocTy
 #[cfg_attr(not(test), allow(dead_code))]
 fn scan_bytes(data: &[u8]) -> HashMap<(IocType, String), Hit> {
     // Whole-buffer scan: every match is new (previous_end = 0).
-    scan_slice(data, 0, 0, ScanMode::Raw)
+    scan_slice(data, 0, 0, ScanMode::Raw, true)
 }
 
 /// Scan `data`, which starts at absolute stream offset `base`, counting only
@@ -563,34 +579,37 @@ fn scan_slice(
     base: u64,
     previous_end: u64,
     mode: ScanMode,
+    refang: bool,
 ) -> HashMap<(IocType, String), Hit> {
     match mode {
-        ScanMode::Raw => scan_text(data, base, previous_end, false),
+        ScanMode::Raw => scan_text(data, base, previous_end, false, refang),
         ScanMode::Strings { min_len, utf16 } => {
             let mut counts = HashMap::new();
             for extracted in extract_strings(data, min_len, utf16) {
                 // String mode has no cross-chunk overlap semantics; each
                 // extracted string is scanned independently and fully.
-                merge_counts(&mut counts, scan_text(&extracted, 0, 0, true));
+                merge_counts(&mut counts, scan_text(&extracted, 0, 0, true, refang));
             }
             counts
         }
         ScanMode::Pcap => {
             // PCAP is handled at the file level; scanning a raw slice as text
             // is the sensible fallback if this is ever reached directly.
-            scan_text(data, base, previous_end, false)
+            scan_text(data, base, previous_end, false, refang)
         }
     }
 }
 
 /// Core matcher over a text window. `strings_mode` relaxes the `\b` boundaries
 /// to whitespace/edge boundaries so hostnames and URLs embedded in strings
-/// (e.g. `host=evil[.]example`) are still found.
+/// (e.g. `host=evil[.]example`) are still found. When `refang` is false the raw
+/// matched text is kept as-is instead of being de-obfuscated.
 fn scan_text(
     data: &[u8],
     base: u64,
     previous_end: u64,
     strings_mode: bool,
+    do_refang: bool,
 ) -> HashMap<(IocType, String), Hit> {
     let p = patterns();
     let mut local_counts: HashMap<(IocType, String), Hit> = HashMap::new();
@@ -624,7 +643,7 @@ fn scan_text(
             // Defanged if it came from the bracketed-scheme pattern or the text
             // itself carried an obfuscation marker.
             let defanged = is_defanged_pattern || is_defanged_text(&raw_str);
-            let Some(value) = normalize(kind, &raw_str) else {
+            let Some(value) = normalize(kind, &raw_str, do_refang) else {
                 continue;
             };
             local_counts
@@ -718,39 +737,53 @@ fn extract_utf16(data: &[u8], min_len: usize, out: &mut Vec<Vec<u8>>) {
 }
 
 /// Validate and canonicalise a raw regex match for the given IOC type.
-fn normalize(kind: IocType, raw: &str) -> Option<String> {
+fn normalize(kind: IocType, raw: &str, do_refang: bool) -> Option<String> {
+    let deobfuscate = |s: &str| {
+        if do_refang { refang(s) } else { s.to_string() }
+    };
     match kind {
         IocType::Url => {
-            let v = refang(raw);
+            let v = deobfuscate(raw);
             let trimmed = trim_url_punctuation(&v);
             if trimmed.len() > 8 && trimmed.contains("://") {
                 Some(trimmed.to_string())
+            } else if !do_refang && raw.contains(":") {
+                Some(raw.to_string())
             } else {
                 None
             }
         }
         IocType::Ipv4 => {
-            let v = refang(raw);
+            let v = deobfuscate(raw);
             if v.split('.').count() == 4 && v.split('.').all(|o| o.parse::<u8>().is_ok()) {
                 Some(v)
+            } else if !do_refang {
+                // Without refanging the defanged form can't be dotted-quad
+                // validated, but it matched the defanged IPv4 pattern, so keep
+                // the raw text verbatim.
+                Some(raw.to_string())
             } else {
                 None
             }
         }
         IocType::Ipv6 => raw.parse::<Ipv6Addr>().ok().map(|ip| ip.to_string()),
         IocType::Domain => {
-            let v = refang(raw).to_ascii_lowercase();
+            let v = deobfuscate(raw).to_ascii_lowercase();
             if domain_tld_allowed(&v) {
                 Some(v)
+            } else if !do_refang {
+                Some(raw.to_ascii_lowercase())
             } else {
                 None
             }
         }
         IocType::Email => {
-            let v = refang(raw).to_ascii_lowercase();
+            let v = deobfuscate(raw).to_ascii_lowercase();
             let (local, domain) = v.rsplit_once('@')?;
             if !local.is_empty() && domain.contains('.') && domain_tld_allowed(domain) {
                 Some(v)
+            } else if !do_refang {
+                Some(raw.to_ascii_lowercase())
             } else {
                 None
             }
@@ -927,7 +960,7 @@ mod tests {
         data.extend(std::iter::repeat_n(b'y', CHUNK_BYTES + 10));
 
         let mut cursor = std::io::Cursor::new(data);
-        let found = scan_reader(&mut cursor, ScanMode::Raw).unwrap();
+        let found = scan_reader(&mut cursor, ScanMode::Raw, true).unwrap();
         assert_eq!(found.get(&(IocType::Sha256, sha)).map(|h| h.count), Some(1));
     }
 
@@ -1040,7 +1073,7 @@ mod tests {
     }
 
     fn scan_strings(data: &[u8], min_len: usize, utf16: bool) -> HashMap<(IocType, String), Hit> {
-        scan_slice(data, 0, 0, ScanMode::Strings { min_len, utf16 })
+        scan_slice(data, 0, 0, ScanMode::Strings { min_len, utf16 }, true)
     }
 
     #[test]
@@ -1134,5 +1167,15 @@ mod tests {
             },
         );
         assert!(min2.iter().all(|i| i.count >= 2));
+    }
+
+    #[test]
+    fn no_refang_keeps_raw_indicator() {
+        // With refang disabled, the defanged IPv4 is kept verbatim rather than
+        // being turned into a dotted quad.
+        let data = b"203[.]0[.]113[.]42";
+        let found = scan_slice(data, 0, 0, ScanMode::Raw, false);
+        // The defanged IPv4 pattern still matches the raw text.
+        assert!(found.contains_key(&(IocType::Ipv4, "203[.]0[.]113[.]42".to_string())));
     }
 }

@@ -34,6 +34,21 @@ and `[at]`, and it's case-insensitive, so `HXXPS://Evil[.]Example` is handled to
 Domains are checked against a list of common TLDs, so filenames like `report.txt`
 or `script.py` don't end up reported as domains.
 
+## Install
+
+Grab a prebuilt Linux binary from the [releases page](https://github.com/aZtech0x/io-seeker/releases):
+
+```sh
+tar -xzf io-seeker-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz
+sudo install -m 755 io-seeker /usr/local/bin/io-seeker
+```
+
+Or build from source with Cargo:
+
+```sh
+cargo install --git https://github.com/aZtech0x/io-seeker.git
+```
+
 ## Try it
 
 No setup needed to see what it does:
@@ -208,6 +223,7 @@ io-seeker report.txt --format json | jq '.[] | .value'
 | `--only <TYPE,...>` | Keep only these IOC types (e.g. `--only url,domain`) |
 | `--exclude <TYPE,...>` | Drop these IOC types (e.g. `--exclude domain,email`) |
 | `--min-count <N>` | Drop indicators seen fewer than N times |
+| `--no-refang` | Keep indicators exactly as written instead of refanging |
 
 ## Reports and safe handling
 
