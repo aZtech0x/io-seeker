@@ -1,5 +1,6 @@
 mod models;
 mod output;
+mod pcap;
 mod scanner;
 
 use anyhow::Result;
@@ -45,11 +46,17 @@ struct Cli {
     /// Also detect UTF-16LE/BE strings in --strings mode
     #[arg(long, requires = "strings")]
     utf16: bool,
+
+    /// Parse a classic PCAP capture and extract protocol-level IOCs (DNS, HTTP, TLS SNI)
+    #[arg(long, conflicts_with = "strings")]
+    pcap: bool,
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let mode = if cli.strings {
+    let mode = if cli.pcap {
+        scanner::ScanMode::Pcap
+    } else if cli.strings {
         scanner::ScanMode::Strings {
             min_len: cli.min_len.max(1),
             utf16: cli.utf16,
@@ -74,6 +81,7 @@ fn main() -> Result<()> {
         scanner::ScanMode::Strings { min_len, utf16 } => {
             format!("strings (min_len={}, utf16={})", min_len, utf16)
         }
+        scanner::ScanMode::Pcap => "pcap".to_string(),
     };
     let meta = output::ReportMeta {
         source,
