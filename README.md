@@ -157,8 +157,18 @@ io-seeker capture.pcap --pcap          # force PCAP parsing
 
 PCAP files are detected automatically by their magic bytes, so the flag isn't
 usually needed. It supports Ethernet (with optional VLAN), raw IP, and Linux
-cooked captures, over IPv4/IPv6 and TCP/UDP. Classic `/pcap` only — PCAPNG is
-not parsed yet.
+cooked captures, over IPv4/IPv6 and TCP/UDP. Both classic PCAP and PCAPNG are
+supported.
+
+**Filter the results**
+
+Once you've got a mix of indicator types, narrow things down from the CLI:
+
+```sh
+io-seeker report.txt --only url,domain     # just URLs and domains
+io-seeker report.txt --exclude domain,email # everything except domains/emails
+io-seeker report.txt --min-count 2          # only anything seen 2+ times
+```
 
 **Dig IOCs out of a binary or memory dump**
 
@@ -194,7 +204,10 @@ io-seeker report.txt --format json | jq '.[] | .value'
 | `--strings` | Extract printable strings first, then scan those |
 | `--min-len <N>` | Minimum string length for `--strings` (default 4) |
 | `--utf16` | Also detect UTF-16LE/BE strings (needs `--strings`) |
-| `--pcap` | Parse a classic PCAP and extract protocol-level IOCs |
+| `--pcap` | Parse a PCAP/PCAPNG capture and extract protocol-level IOCs |
+| `--only <TYPE,...>` | Keep only these IOC types (e.g. `--only url,domain`) |
+| `--exclude <TYPE,...>` | Drop these IOC types (e.g. `--exclude domain,email`) |
+| `--min-count <N>` | Drop indicators seen fewer than N times |
 
 ## Reports and safe handling
 

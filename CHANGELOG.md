@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
+### Added
+- PCAPNG support in the PCAP parser, in addition to classic PCAP. Handles
+  Section Header, Interface Description, Enhanced Packet, Simple Packet and
+  legacy Packet blocks, with per-interface link types.
+- `--only <TYPES>` / `--exclude <TYPES>` to filter results by IOC type
+  (comma-separated, e.g. `--only url,domain`).
+- `--min-count <N>` to drop indicators seen fewer than N times.
+- `IocType` is now a `clap::ValueEnum` so types can be given on the CLI.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added
@@ -15,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A/AAAA/CNAME answers, HTTP `Host` + request path as a URL, and TLS ClientHello
   SNI hostnames. Unparsed payloads still go through the text scanner.
 - Supports Ethernet (with optional 802.1Q VLAN), raw IP, and Linux cooked (SLL)
-  link types over IPv4/IPv6 and TCP/UDP. PCAPNG is not supported yet.
+  link types over IPv4/IPv6 and TCP/UDP. (PCAPNG support was added in 0.7.0.)
 
 ## [0.5.0] - 2026-12-22
 
@@ -87,7 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.7.0
 [0.6.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.4.0

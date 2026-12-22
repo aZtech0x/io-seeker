@@ -323,6 +323,34 @@ fn finalize(counts: HashMap<(IocType, String), Hit>) -> Vec<ExtractedIoc> {
     list
 }
 
+/// Post-scan filtering: restrict by IOC type and/or minimum hit count.
+#[derive(Debug, Default, Clone)]
+pub struct Filter {
+    /// If non-empty, keep only these IOC types.
+    pub only: Vec<IocType>,
+    /// Drop these IOC types.
+    pub exclude: Vec<IocType>,
+    /// Drop indicators with fewer than this many hits (0 = no minimum).
+    pub min_count: usize,
+}
+
+/// Apply a [`Filter`] to a finished IOC list, preserving the existing order.
+pub fn apply_filter(mut iocs: Vec<ExtractedIoc>, filter: &Filter) -> Vec<ExtractedIoc> {
+    iocs.retain(|i| {
+        if !filter.only.is_empty() && !filter.only.contains(&i.kind) {
+            return false;
+        }
+        if filter.exclude.contains(&i.kind) {
+            return false;
+        }
+        if filter.min_count > 0 && i.count < filter.min_count {
+            return false;
+        }
+        true
+    });
+    iocs
+}
+
 /// Deterministic, offline heuristic classification of an indicator.
 fn classify(kind: IocType, value: &str, defanged: bool) -> Suspicion {
     // Defanged indicators came from obfuscated intel and are the most notable.
@@ -1069,5 +1097,42 @@ mod tests {
     fn strings_mode_handles_key_value_domains() {
         let found = scan_strings(b"host=evil.example\x00", 4, false);
         assert!(found.contains_key(&(IocType::Domain, "evil.example".to_string())));
+    }
+
+    #[test]
+    fn filter_by_only_exclude_and_min_count() {
+        let iocs = scan_demo();
+
+        let only_urls = apply_filter(
+            scan_demo(),
+            &Filter {
+                only: vec![IocType::Url],
+                ..Default::default()
+            },
+        );
+        assert!(!only_urls.is_empty());
+        assert!(only_urls.iter().all(|i| i.kind == IocType::Url));
+
+        let no_hash = apply_filter(
+            scan_demo(),
+            &Filter {
+                exclude: vec![IocType::Md5, IocType::Sha1, IocType::Sha256],
+                ..Default::default()
+            },
+        );
+        assert!(
+            !no_hash
+                .iter()
+                .any(|i| matches!(i.kind, IocType::Md5 | IocType::Sha1 | IocType::Sha256))
+        );
+
+        let min2 = apply_filter(
+            iocs,
+            &Filter {
+                min_count: 2,
+                ..Default::default()
+            },
+        );
+        assert!(min2.iter().all(|i| i.count >= 2));
     }
 }
