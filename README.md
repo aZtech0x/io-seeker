@@ -25,6 +25,7 @@ so it won't blow up on large inputs, and it never modifies what you give it.
 | Email address | `hunter@evil.example` |
 | URL | `https://evil.example/payload?x=1` |
 | CVE | `CVE-2021-44228` |
+| JA3 fingerprint (PCAP) | `6169fabc98e3e6c9690301eaf306d632` |
 | MD5 hash | `d41d8cd98f00b204e9800998ecf8427e` |
 | SHA-1 hash | `da39a3ee5e6b4b0d3255bfef95601890afd80709` |
 | SHA-256 hash | `e3b0c44298fc1c149afbf4c8996fb924...` |
@@ -169,8 +170,8 @@ io-seeker incident-notes.txt --format markdown --defang -o report.md
 
 Point it at a classic (libpcap) capture and it reads the protocol fields directly
 as well as the payloads — so you get IPs from the IP headers, DNS queries and
-answers, the `Host` + path of HTTP requests, and the SNI hostname from TLS
-handshakes, not just whatever happens to appear as text:
+answers, the `Host` + path of HTTP requests, the SNI hostname from TLS
+handshakes and a JA3 TLS fingerprint, not just whatever happens to appear as text:
 
 ```sh
 io-seeker capture.pcap
@@ -184,10 +185,14 @@ cooked captures, over IPv4/IPv6 and TCP/UDP. Both classic PCAP and PCAPNG are
 supported. TCP segments are reassembled per flow (in sequence order) before
 inspection, so a request split across packets is still reconstructed.
 
-By default every layer is extracted (IP addresses, DNS, HTTP, TLS SNI) and any
+By default every layer is extracted (IP addresses, DNS, HTTP, TLS SNI + JA3) and any
 payload a protocol parser doesn't consume is passed to the normal text scanner.
 `--pcap-protocols` narrows this to specific layers (`ip`, `dns`, `http`, `tls`);
 when set, unselected protocols aren't text-scanned either.
+
+JA3 is an MD5 fingerprint of the TLS ClientHello (`version,ciphers,extensions,
+curves,point_formats`, with GREASE values ignored). It's reported as a `ja3`
+indicator and can be filtered with `--only ja3`.
 
 To see the conversations instead of the indicators, use `--flows` — it prints a
 per-flow summary (proto, source/destination endpoints, packet and byte counts):
