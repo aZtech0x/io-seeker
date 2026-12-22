@@ -5,7 +5,7 @@ mod scanner;
 
 use anyhow::Result;
 use clap::Parser;
-use models::OutputFormat;
+use models::{IocType, OutputFormat};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -50,6 +50,18 @@ struct Cli {
     /// Parse a classic PCAP capture and extract protocol-level IOCs (DNS, HTTP, TLS SNI)
     #[arg(long, conflicts_with = "strings")]
     pcap: bool,
+
+    /// Only keep these IOC types (comma-separated or repeated)
+    #[arg(long, value_enum, value_delimiter = ',')]
+    only: Vec<IocType>,
+
+    /// Drop these IOC types (comma-separated or repeated)
+    #[arg(long, value_enum, value_delimiter = ',')]
+    exclude: Vec<IocType>,
+
+    /// Drop indicators seen fewer than this many times
+    #[arg(long, default_value_t = 0)]
+    min_count: usize,
 }
 
 fn main() -> Result<()> {
@@ -64,11 +76,17 @@ fn main() -> Result<()> {
     } else {
         scanner::ScanMode::Raw
     };
-    let iocs = if cli.demo {
+    let mut iocs = if cli.demo {
         scanner::scan_demo()
     } else {
         scanner::scan_target(cli.target.as_deref(), mode)?
     };
+    let filter = scanner::Filter {
+        only: cli.only,
+        exclude: cli.exclude,
+        min_count: cli.min_count,
+    };
+    iocs = scanner::apply_filter(iocs, &filter);
     let source = if cli.demo {
         "built-in demo sample".to_string()
     } else if let Some(path) = &cli.target {

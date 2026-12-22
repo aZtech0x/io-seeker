@@ -53,7 +53,7 @@ fn u32_at(b: &[u8], off: usize, e: Endian) -> Option<u32> {
 }
 
 /// Returns true if `head` starts with a classic PCAP magic number.
-pub fn is_pcap(head: &[u8]) -> bool {
+pub fn is_classic_pcap(head: &[u8]) -> bool {
     matches!(
         head.get(..4),
         Some([0xd4, 0xc3, 0xb2, 0xa1])
@@ -63,7 +63,17 @@ pub fn is_pcap(head: &[u8]) -> bool {
     )
 }
 
-/// Parse a classic PCAP stream (all bytes read into memory).
+/// Returns true if `head` starts with a PCAPNG Section Header Block magic.
+pub fn is_pcapng(head: &[u8]) -> bool {
+    head.get(..4) == Some(&[0x0a, 0x0d, 0x0d, 0x0a])
+}
+
+/// Returns true if `head` looks like either classic PCAP or PCAPNG.
+pub fn is_pcap(head: &[u8]) -> bool {
+    is_classic_pcap(head) || is_pcapng(head)
+}
+
+/// Parse a PCAP or PCAPNG stream (all bytes read into memory).
 pub fn parse<R: Read>(mut reader: R, parse_protocols: bool) -> Result<PcapFindings> {
     let mut data = Vec::new();
     reader.read_to_end(&mut data)?;
@@ -71,6 +81,15 @@ pub fn parse<R: Read>(mut reader: R, parse_protocols: bool) -> Result<PcapFindin
 }
 
 pub fn parse_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings> {
+    if let Some(magic) = data.get(..4)
+        && matches!(magic, [0x0a, 0x0d, 0x0d, 0x0a])
+    {
+        return parse_pcapng_bytes(data, parse_protocols);
+    }
+    parse_classic_bytes(data, parse_protocols)
+}
+
+fn parse_classic_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings> {
     let mut findings = PcapFindings::default();
     let Some(magic) = data.get(..4) else {
         bail!("file too short to be a PCAP capture");
@@ -105,6 +124,123 @@ pub fn parse_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings> {
             &mut findings,
         );
         off = pkt_end;
+    }
+
+    Ok(findings)
+}
+
+/// Parse a PCAPNG stream: walk the block chain, tracking each interface's link
+/// type from its Interface Description Block, and hand packet bytes to the
+/// same link/IP/transport decoding used for classic PCAP.
+///
+/// Minimal by design: handles Section Header, Interface Description, Enhanced
+/// Packet Block, Simple Packet Block, and legacy Packet Block. Other block
+/// types are skipped.
+fn parse_pcapng_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings> {
+    let mut findings = PcapFindings::default();
+    let mut interfaces: Vec<u32> = Vec::new();
+    let mut endian = Endian::Little;
+    let mut off = 0usize;
+
+    while off + 12 <= data.len() {
+        // Block type is written in the section's endianness, except the SHB
+        // type itself, which is always 0x0A0D0D0A, byte-order-independent.
+        let raw_type = &data[off..off + 4];
+        if raw_type == [0x0a, 0x0d, 0x0d, 0x0a] {
+            // Section Header Block: determine byte order from the byte-order
+            // magic at offset 8 (0x1A2B3C4D).
+            if off + 12 > data.len() {
+                break;
+            }
+            let bom = &data[off + 8..off + 12];
+            endian = if bom == [0x4d, 0x3c, 0x2b, 0x1a] {
+                Endian::Little
+            } else if bom == [0x1a, 0x2b, 0x3c, 0x4d] {
+                Endian::Big
+            } else {
+                bail!("PCAPNG section header has an unknown byte-order magic");
+            };
+            let block_len = u32_at(data, off + 4, endian).unwrap_or(0) as usize;
+            if block_len < 12 || off + block_len > data.len() {
+                break;
+            }
+            interfaces.clear();
+            off += block_len;
+            continue;
+        }
+
+        let block_type = u32_at(data, off, endian).unwrap_or(0);
+        let block_len = u32_at(data, off + 4, endian).unwrap_or(0) as usize;
+        if block_len < 12 || !block_len.is_multiple_of(4) || off + block_len > data.len() {
+            break;
+        }
+        let body = &data[off + 8..off + block_len - 4];
+
+        match block_type {
+            // Interface Description Block: body starts with link type (u16)
+            // then reserved (u16).
+            0x0000_0001 => {
+                let link_type = u16_at(body, 0, endian).unwrap_or(1) as u32;
+                interfaces.push(link_type);
+            }
+            // Enhanced Packet Block: interface_id(4), ts_high(4), ts_low(4),
+            // captured_len(4), original_len(4), then packet data (padded to 4).
+            0x0000_0006 => {
+                let iface = u32_at(body, 0, endian).unwrap_or(0) as usize;
+                let cap_len = u32_at(body, 12, endian).unwrap_or(0) as usize;
+                let data_start: usize = 20;
+                if data_start
+                    .checked_add(cap_len)
+                    .is_some_and(|e| e <= body.len())
+                {
+                    let link_type = *interfaces.get(iface).unwrap_or(&1);
+                    parse_packet(
+                        &body[data_start..data_start + cap_len],
+                        link_type,
+                        parse_protocols,
+                        &mut findings,
+                    );
+                }
+            }
+            // Simple Packet Block: original_len(4), then packet data.
+            0x0000_0003 => {
+                let orig_len = u32_at(body, 0, endian).unwrap_or(0) as usize;
+                let data_start = 4;
+                let avail = body.len().saturating_sub(data_start);
+                let cap_len = orig_len.min(avail);
+                if cap_len > 0 {
+                    let link_type = *interfaces.first().unwrap_or(&1);
+                    parse_packet(
+                        &body[data_start..data_start + cap_len],
+                        link_type,
+                        parse_protocols,
+                        &mut findings,
+                    );
+                }
+            }
+            // Legacy Packet Block: interface_id(2), drops(2), ts_high(4),
+            // ts_low(4), captured_len(4), original_len(4), data.
+            0x0000_0002 => {
+                let iface = u16_at(body, 0, endian).unwrap_or(0) as usize;
+                let cap_len = u32_at(body, 12, endian).unwrap_or(0) as usize;
+                let data_start: usize = 20;
+                if data_start
+                    .checked_add(cap_len)
+                    .is_some_and(|e| e <= body.len())
+                {
+                    let link_type = *interfaces.get(iface).unwrap_or(&1);
+                    parse_packet(
+                        &body[data_start..data_start + cap_len],
+                        link_type,
+                        parse_protocols,
+                        &mut findings,
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        off += block_len;
     }
 
     Ok(findings)
@@ -700,5 +836,107 @@ mod tests {
     #[test]
     fn rejects_non_pcap() {
         assert!(parse_bytes(b"hello there", true).is_err());
+    }
+
+    // ---- PCAPNG fixtures -------------------------------------------------
+
+    fn ng_block(block_type: u32, body: &[u8]) -> Vec<u8> {
+        // Total length includes the 4-byte type, 4-byte length, body (padded to
+        // 4 bytes), and trailing 4-byte length.
+        let mut padded = body.to_vec();
+        while !padded.len().is_multiple_of(4) {
+            padded.push(0);
+        }
+        let total = 12 + padded.len();
+        let mut b = Vec::with_capacity(total);
+        b.extend_from_slice(&block_type.to_le_bytes());
+        b.extend_from_slice(&(total as u32).to_le_bytes());
+        b.extend_from_slice(&padded);
+        b.extend_from_slice(&(total as u32).to_le_bytes());
+        b
+    }
+
+    fn ng_shb() -> Vec<u8> {
+        // Block type, block length, byte-order magic 0x1A2B3C4D, version 1.0,
+        // section length -1 (unspecified), trailing length.
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x1A2B_3C4Du32.to_le_bytes());
+        body.extend_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&(-1i64).to_le_bytes());
+        ng_block(0x0A0D_0D0A, &body)
+    }
+
+    fn ng_idb(link_type: u16) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&link_type.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        body.extend_from_slice(&0u32.to_le_bytes()); // snaplen
+        ng_block(0x0000_0001, &body)
+    }
+
+    fn ng_epb(iface: u32, packet: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&iface.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes()); // ts high
+        body.extend_from_slice(&0u32.to_le_bytes()); // ts low
+        body.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+        body.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+        body.extend_from_slice(packet);
+        ng_block(0x0000_0006, &body)
+    }
+
+    #[test]
+    fn recognizes_pcapng_magic() {
+        assert!(is_pcapng(&[0x0a, 0x0d, 0x0d, 0x0a]));
+        assert!(is_pcap(&[0x0a, 0x0d, 0x0d, 0x0a]));
+        assert!(!is_pcapng(&[0xd4, 0xc3, 0xb2, 0xa1]));
+    }
+
+    #[test]
+    fn parses_pcapng_http_packet() {
+        let body = b"GET /gate?id=9 HTTP/1.1\r\nHost: updates.evil.example\r\n\r\n";
+        let pkt = eth(
+            &ipv4(
+                [192, 168, 1, 5],
+                [203, 0, 113, 50],
+                6,
+                &tcp(50001, 80, body),
+            ),
+            0x0800,
+        );
+        let mut ng = Vec::new();
+        ng.extend_from_slice(&ng_shb());
+        ng.extend_from_slice(&ng_idb(1)); // Ethernet
+        ng.extend_from_slice(&ng_epb(0, &pkt));
+
+        let f = parse_bytes(&ng, true).unwrap();
+        assert!(has(
+            &f.hits,
+            IocType::Url,
+            "http://updates.evil.example/gate?id=9"
+        ));
+        assert!(has(&f.hits, IocType::Domain, "updates.evil.example"));
+    }
+
+    #[test]
+    fn parses_pcapng_multiple_interfaces() {
+        // Two interfaces: 0 = Ethernet, 1 = raw IP. Put an HTTP packet on the
+        // raw-IP interface so we exercise interface_id lookup.
+        let body = b"GET /x HTTP/1.1\r\nHost: raw.evil.example\r\n\r\n";
+        let raw_ip_pkt = ipv4(
+            [192, 168, 1, 5],
+            [203, 0, 113, 51],
+            6,
+            &tcp(50002, 80, body),
+        );
+        let mut ng = Vec::new();
+        ng.extend_from_slice(&ng_shb());
+        ng.extend_from_slice(&ng_idb(1));
+        ng.extend_from_slice(&ng_idb(101)); // raw IP
+        ng.extend_from_slice(&ng_epb(1, &raw_ip_pkt));
+
+        let f = parse_bytes(&ng, true).unwrap();
+        assert!(has(&f.hits, IocType::Domain, "raw.evil.example"));
     }
 }
