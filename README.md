@@ -181,7 +181,8 @@ io-seeker capture.pcap --pcap-protocols dns,http   # only these layers
 PCAP files are detected automatically by their magic bytes, so the flag isn't
 usually needed. It supports Ethernet (with optional VLAN), raw IP, and Linux
 cooked captures, over IPv4/IPv6 and TCP/UDP. Both classic PCAP and PCAPNG are
-supported.
+supported. TCP segments are reassembled per flow (in sequence order) before
+inspection, so a request split across packets is still reconstructed.
 
 By default every layer is extracted (IP addresses, DNS, HTTP, TLS SNI) and any
 payload a protocol parser doesn't consume is passed to the normal text scanner.
