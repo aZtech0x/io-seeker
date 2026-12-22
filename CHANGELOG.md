@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-22
+
+### Added
+- TCP stream reassembly in the PCAP parser. Segments are buffered per flow and
+  reassembled in sequence order (using the SYN's sequence number as the stream
+  start) before HTTP/TLS inspection and text scanning, so requests split across
+  multiple segments — or captured out of order — are still reconstructed.
+
 ## [0.11.0] - 2026-12-22
 
 ### Added
@@ -142,7 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.12.0
 [0.11.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.11.0
 [0.10.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.10.0
 [0.9.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.9.0

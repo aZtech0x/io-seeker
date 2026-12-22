@@ -89,6 +89,14 @@ impl Protocols {
     }
 }
 
+/// A single TCP segment captured from one unidirectional flow.
+#[derive(Debug, Clone)]
+struct TcpSegment {
+    seq: u32,
+    syn: bool,
+    payload: Vec<u8>,
+}
+
 #[derive(Debug, Default)]
 pub struct PcapFindings {
     /// Protocol-field hits, keyed by `(kind, value)` with a count.
@@ -98,6 +106,9 @@ pub struct PcapFindings {
     pub payloads: Vec<Vec<u8>>,
     /// Per-flow packet/byte counts.
     pub flows: HashMap<FlowKey, FlowStats>,
+    /// Unidirectional TCP streams, buffered until the whole capture is read so
+    /// payloads can be reassembled in sequence order.
+    tcp_streams: HashMap<FlowKey, Vec<TcpSegment>>,
 }
 
 impl PcapFindings {
@@ -124,6 +135,62 @@ impl PcapFindings {
         let entry = self.flows.entry(key).or_default();
         entry.packets += 1;
         entry.bytes += bytes;
+    }
+
+    fn record_tcp_segment(&mut self, key: FlowKey, seq: u32, syn: bool, payload: &[u8]) {
+        self.tcp_streams.entry(key).or_default().push(TcpSegment {
+            seq,
+            syn,
+            payload: payload.to_vec(),
+        });
+    }
+
+    /// Reassemble each buffered TCP stream in sequence order and feed it to
+    /// the protocol handlers and text scanner. Called once after all packets
+    /// have been read.
+    fn flush_tcp_streams(&mut self, protocols: Protocols) {
+        let streams = std::mem::take(&mut self.tcp_streams);
+        for (key, mut segments) in streams {
+            segments.sort_by_key(|s| s.seq);
+            let base = segments
+                .iter()
+                .find(|s| s.syn)
+                .map(|s| s.seq.wrapping_add(1))
+                .or_else(|| segments.first().map(|s| s.seq))
+                .unwrap_or(0);
+            // Sort by offset relative to the start of the stream.
+            segments.sort_by_key(|s| s.seq.wrapping_sub(base));
+            let mut stream: Vec<u8> = Vec::new();
+            let mut next_offset: u32 = 0;
+            for seg in &segments {
+                if seg.payload.is_empty() {
+                    continue;
+                }
+                let offset = seg.seq.wrapping_sub(base);
+                let offset_usize = offset as usize;
+                if offset_usize > stream.len() {
+                    // Gap before this segment: leave the stream contiguous by
+                    // skipping the missing bytes (we can't invent them).
+                    next_offset = offset;
+                }
+                let start_in_seg = if offset < next_offset {
+                    (next_offset - offset) as usize
+                } else {
+                    0
+                };
+                if start_in_seg < seg.payload.len() {
+                    stream.extend_from_slice(&seg.payload[start_in_seg..]);
+                    next_offset = offset.wrapping_add(seg.payload.len() as u32);
+                }
+            }
+            if stream.is_empty() {
+                continue;
+            }
+            let consumed = inspect_tcp(key.src_port, key.dst_port, &stream, protocols, self);
+            if protocols.text_scan && !consumed {
+                self.payloads.push(stream);
+            }
+        }
     }
 
     /// Flatten and sort the collected flows into a stable, user-facing list.
@@ -255,6 +322,7 @@ fn parse_classic_bytes(data: &[u8], protocols: Protocols) -> Result<PcapFindings
         off = pkt_end;
     }
 
+    findings.flush_tcp_streams(protocols);
     Ok(findings)
 }
 
@@ -372,6 +440,7 @@ fn parse_pcapng_bytes(data: &[u8], protocols: Protocols) -> Result<PcapFindings>
         off += block_len;
     }
 
+    findings.flush_tcp_streams(protocols);
     Ok(findings)
 }
 
@@ -497,6 +566,16 @@ fn l4_ports(protocol: u8, data: &[u8]) -> Option<(u16, u16)> {
     }
 }
 
+/// Returns the TCP sequence number and whether the SYN flag is set.
+fn tcp_seq_syn(data: &[u8]) -> Option<(u32, bool)> {
+    if data.len() < 20 {
+        return None;
+    }
+    let seq = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+    let syn = data[13] & 0x02 != 0;
+    Some((seq, syn))
+}
+
 fn dispatch_l4(
     protocol: u8,
     l4: &[u8],
@@ -534,7 +613,19 @@ fn dispatch_l4(
             }
         }
         6 => {
-            consumed = inspect_tcp(src_port, dst_port, payload, protocols, out);
+            // Buffer TCP segments for reassembly; they are inspected in order
+            // after all packets have been read (see `flush_tcp_streams`).
+            if let Some((seq, syn)) = tcp_seq_syn(l4) {
+                let key = FlowKey {
+                    proto: "TCP",
+                    src: src_ip.to_string(),
+                    src_port,
+                    dst: dst_ip.to_string(),
+                    dst_port,
+                };
+                out.record_tcp_segment(key, seq, syn, payload);
+                consumed = true;
+            }
         }
         _ => {}
     }
@@ -853,6 +944,20 @@ mod tests {
         p
     }
 
+    /// TCP segment with an explicit sequence number and flags byte.
+    fn tcp_seq(sp: u16, dp: u16, seq: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+        let mut p = Vec::new();
+        p.extend_from_slice(&be16(sp));
+        p.extend_from_slice(&be16(dp));
+        p.extend_from_slice(&seq.to_be_bytes());
+        p.extend_from_slice(&[0, 0, 0, 0]); // ack
+        p.push(0x50); // data offset (5 words = 20-byte header)
+        p.push(flags);
+        p.extend_from_slice(&[0, 0, 0, 0, 0, 0]); // window, checksum, urgent
+        p.extend_from_slice(payload);
+        p
+    }
+
     fn dns_name(name: &str) -> Vec<u8> {
         let mut out = Vec::new();
         for label in name.split('.') {
@@ -980,6 +1085,53 @@ mod tests {
         assert_eq!(flow.dst_port, 80);
         assert_eq!(flow.packets, 2);
         assert_eq!(flow.bytes, body.len() + b"second".len());
+    }
+
+    #[test]
+    fn reassembles_tcp_stream_before_inspecting() {
+        // An HTTP request split across two TCP segments, delivered out of order,
+        // with a SYN first. The URL should still be reconstructed from the
+        // reassembled stream.
+        let full = b"GET /split-path HTTP/1.1\r\nHost: split.evil.example\r\n\r\n";
+        let cut = 10; // split inside the request line
+        let (part_a, part_b) = full.split_at(cut);
+        let isn: u32 = 1000;
+        let syn = eth(
+            &ipv4(
+                [192, 168, 1, 5],
+                [203, 0, 113, 77],
+                6,
+                &tcp_seq(50001, 80, isn, 0x02, b""),
+            ),
+            0x0800,
+        );
+        // Send part B (higher seq) BEFORE part A to exercise ordering.
+        let seg_b = eth(
+            &ipv4(
+                [192, 168, 1, 5],
+                [203, 0, 113, 77],
+                6,
+                &tcp_seq(50001, 80, isn + 1 + cut as u32, 0x18, part_b),
+            ),
+            0x0800,
+        );
+        let seg_a = eth(
+            &ipv4(
+                [192, 168, 1, 5],
+                [203, 0, 113, 77],
+                6,
+                &tcp_seq(50001, 80, isn + 1, 0x18, part_a),
+            ),
+            0x0800,
+        );
+        let data = pcap_file(&[syn, seg_b, seg_a]);
+        let f = parse_bytes(&data, Protocols::all()).unwrap();
+        assert!(has(
+            &f.hits,
+            IocType::Url,
+            "http://split.evil.example/split-path"
+        ));
+        assert!(has(&f.hits, IocType::Domain, "split.evil.example"));
     }
 
     #[test]
