@@ -15,6 +15,53 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 /// One indicator found in a protocol field (value already normalised).
 pub type ProtoHit = (IocType, String);
 
+/// Which protocol layers to extract indicators from during a PCAP scan.
+///
+/// Disabling a protocol also means its payloads are not consumed by that parser,
+/// so they fall through to the regular text scanner instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Protocols {
+    /// Source/destination IP addresses from the IP header.
+    pub ip: bool,
+    /// DNS query names and A/AAAA/CNAME answers.
+    pub dns: bool,
+    /// HTTP request `Host` + path (as a URL) and the host as a domain.
+    pub http: bool,
+    /// TLS ClientHello SNI host names.
+    pub tls: bool,
+    /// Also hand payloads of unparsed (or unselected) protocols to the regular
+    /// text scanner. Off when a specific protocol subset was requested.
+    pub text_scan: bool,
+}
+
+impl Protocols {
+    /// All supported protocol layers (the default).
+    pub fn all() -> Self {
+        Self {
+            ip: true,
+            dns: true,
+            http: true,
+            tls: true,
+            text_scan: true,
+        }
+    }
+
+    /// No protocol parsing; every payload goes to the text scanner.
+    pub fn none() -> Self {
+        Self {
+            ip: false,
+            dns: false,
+            http: false,
+            tls: false,
+            text_scan: false,
+        }
+    }
+
+    fn any_layer(&self) -> bool {
+        self.ip || self.dns || self.http || self.tls
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct PcapFindings {
     /// Protocol-field hits, keyed by `(kind, value)` with a count.
@@ -74,22 +121,22 @@ pub fn is_pcap(head: &[u8]) -> bool {
 }
 
 /// Parse a PCAP or PCAPNG stream (all bytes read into memory).
-pub fn parse<R: Read>(mut reader: R, parse_protocols: bool) -> Result<PcapFindings> {
+pub fn parse<R: Read>(mut reader: R, protocols: Protocols) -> Result<PcapFindings> {
     let mut data = Vec::new();
     reader.read_to_end(&mut data)?;
-    parse_bytes(&data, parse_protocols)
+    parse_bytes(&data, protocols)
 }
 
-pub fn parse_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings> {
+pub fn parse_bytes(data: &[u8], protocols: Protocols) -> Result<PcapFindings> {
     if let Some(magic) = data.get(..4)
         && matches!(magic, [0x0a, 0x0d, 0x0d, 0x0a])
     {
-        return parse_pcapng_bytes(data, parse_protocols);
+        return parse_pcapng_bytes(data, protocols);
     }
-    parse_classic_bytes(data, parse_protocols)
+    parse_classic_bytes(data, protocols)
 }
 
-fn parse_classic_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings> {
+fn parse_classic_bytes(data: &[u8], protocols: Protocols) -> Result<PcapFindings> {
     let mut findings = PcapFindings::default();
     let Some(magic) = data.get(..4) else {
         bail!("file too short to be a PCAP capture");
@@ -120,7 +167,7 @@ fn parse_classic_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFinding
         parse_packet(
             &data[pkt_start..pkt_end],
             link_type,
-            parse_protocols,
+            protocols,
             &mut findings,
         );
         off = pkt_end;
@@ -136,7 +183,7 @@ fn parse_classic_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFinding
 /// Minimal by design: handles Section Header, Interface Description, Enhanced
 /// Packet Block, Simple Packet Block, and legacy Packet Block. Other block
 /// types are skipped.
-fn parse_pcapng_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings> {
+fn parse_pcapng_bytes(data: &[u8], protocols: Protocols) -> Result<PcapFindings> {
     let mut findings = PcapFindings::default();
     let mut interfaces: Vec<u32> = Vec::new();
     let mut endian = Endian::Little;
@@ -197,7 +244,7 @@ fn parse_pcapng_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings
                     parse_packet(
                         &body[data_start..data_start + cap_len],
                         link_type,
-                        parse_protocols,
+                        protocols,
                         &mut findings,
                     );
                 }
@@ -213,7 +260,7 @@ fn parse_pcapng_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings
                     parse_packet(
                         &body[data_start..data_start + cap_len],
                         link_type,
-                        parse_protocols,
+                        protocols,
                         &mut findings,
                     );
                 }
@@ -232,7 +279,7 @@ fn parse_pcapng_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings
                     parse_packet(
                         &body[data_start..data_start + cap_len],
                         link_type,
-                        parse_protocols,
+                        protocols,
                         &mut findings,
                     );
                 }
@@ -246,7 +293,10 @@ fn parse_pcapng_bytes(data: &[u8], parse_protocols: bool) -> Result<PcapFindings
     Ok(findings)
 }
 
-fn parse_packet(packet: &[u8], link_type: u32, parse_protocols: bool, out: &mut PcapFindings) {
+fn parse_packet(packet: &[u8], link_type: u32, protocols: Protocols, out: &mut PcapFindings) {
+    if !protocols.any_layer() {
+        return;
+    }
     // Link-layer decoding: 1 = Ethernet (with optional VLAN), 101 = raw IP,
     // 113 = Linux cooked capture (SLL).
     let ip = match link_type {
@@ -281,13 +331,13 @@ fn parse_packet(packet: &[u8], link_type: u32, parse_protocols: bool, out: &mut 
         return;
     }
     match ip[0] >> 4 {
-        4 => parse_ipv4(ip, parse_protocols, out),
-        6 => parse_ipv6(ip, parse_protocols, out),
+        4 => parse_ipv4(ip, protocols, out),
+        6 => parse_ipv6(ip, protocols, out),
         _ => {}
     }
 }
 
-fn parse_ipv4(ip: &[u8], parse_protocols: bool, out: &mut PcapFindings) {
+fn parse_ipv4(ip: &[u8], protocols: Protocols, out: &mut PcapFindings) {
     if ip.len() < 20 {
         return;
     }
@@ -295,27 +345,24 @@ fn parse_ipv4(ip: &[u8], parse_protocols: bool, out: &mut PcapFindings) {
     if ihl < 20 || ip.len() < ihl {
         return;
     }
-    let src = Ipv4Addr::new(ip[12], ip[13], ip[14], ip[15]).to_string();
-    let dst = Ipv4Addr::new(ip[16], ip[17], ip[18], ip[19]).to_string();
-    if parse_protocols {
-        // Only add IPs for packets that actually carry data so we don't count
-        // every SYN/ACK handshake as another occurrence.
-        let protocol = ip[9];
-        let frag = u16_at(ip, 6, Endian::Big).unwrap_or(0);
-        if frag & 0x1fff == 0 {
-            let payload = l4_payload(protocol, &ip[ihl..]);
-            if let Some(payload) = payload {
-                if !payload.is_empty() || protocol == 17 || protocol == 6 {
-                    out.add(IocType::Ipv4, src.clone());
-                    out.add(IocType::Ipv4, dst.clone());
-                }
-                dispatch_l4(protocol, &ip[ihl..], payload, out);
-            }
+    // Only count IPs for packets that actually carry data so we don't count
+    // every SYN/ACK handshake as another occurrence.
+    let protocol = ip[9];
+    let frag = u16_at(ip, 6, Endian::Big).unwrap_or(0);
+    if frag & 0x1fff == 0
+        && let Some(payload) = l4_payload(protocol, &ip[ihl..])
+    {
+        if protocols.ip && (!payload.is_empty() || protocol == 17 || protocol == 6) {
+            let src = Ipv4Addr::new(ip[12], ip[13], ip[14], ip[15]).to_string();
+            let dst = Ipv4Addr::new(ip[16], ip[17], ip[18], ip[19]).to_string();
+            out.add(IocType::Ipv4, src);
+            out.add(IocType::Ipv4, dst);
         }
+        dispatch_l4(protocol, &ip[ihl..], payload, protocols, out);
     }
 }
 
-fn parse_ipv6(ip: &[u8], parse_protocols: bool, out: &mut PcapFindings) {
+fn parse_ipv6(ip: &[u8], protocols: Protocols, out: &mut PcapFindings) {
     if ip.len() < 40 {
         return;
     }
@@ -324,14 +371,14 @@ fn parse_ipv6(ip: &[u8], parse_protocols: bool, out: &mut PcapFindings) {
     let mut d = [0u8; 16];
     s.copy_from_slice(&ip[8..24]);
     d.copy_from_slice(&ip[24..40]);
-    let src = Ipv6Addr::from(s).to_string();
-    let dst = Ipv6Addr::from(d).to_string();
-    if parse_protocols && let Some(payload) = l4_payload(protocol, &ip[40..]) {
-        if !payload.is_empty() || protocol == 17 || protocol == 6 {
-            out.add(IocType::Ipv6, src.clone());
-            out.add(IocType::Ipv6, dst.clone());
+    if let Some(payload) = l4_payload(protocol, &ip[40..]) {
+        if protocols.ip && (!payload.is_empty() || protocol == 17 || protocol == 6) {
+            let src = Ipv6Addr::from(s).to_string();
+            let dst = Ipv6Addr::from(d).to_string();
+            out.add(IocType::Ipv6, src);
+            out.add(IocType::Ipv6, dst);
         }
-        dispatch_l4(protocol, &ip[40..], payload, out);
+        dispatch_l4(protocol, &ip[40..], payload, protocols, out);
     }
 }
 
@@ -370,40 +417,54 @@ fn l4_ports(protocol: u8, data: &[u8]) -> Option<(u16, u16)> {
     }
 }
 
-fn dispatch_l4(protocol: u8, l4: &[u8], payload: &[u8], out: &mut PcapFindings) {
+fn dispatch_l4(
+    protocol: u8,
+    l4: &[u8],
+    payload: &[u8],
+    protocols: Protocols,
+    out: &mut PcapFindings,
+) {
     let Some((src_port, dst_port)) = l4_ports(protocol, l4) else {
         return;
     };
     let mut consumed = false;
     match protocol {
         17 => {
-            if src_port == 53 || dst_port == 53 {
+            if protocols.dns && (src_port == 53 || dst_port == 53) {
                 inspect_dns(payload, out);
                 consumed = true;
             }
         }
         6 => {
-            consumed = inspect_tcp(src_port, dst_port, payload, out);
+            consumed = inspect_tcp(src_port, dst_port, payload, protocols, out);
         }
         _ => {}
     }
     // Only hand unparsed payloads to the text scanner so indicators already
     // extracted from protocol fields (HTTP/DNS/TLS) aren't counted twice.
-    if !payload.is_empty() && !consumed {
+    if protocols.text_scan && !payload.is_empty() && !consumed {
         out.payloads.push(payload.to_vec());
     }
 }
 
-fn inspect_tcp(src_port: u16, dst_port: u16, payload: &[u8], out: &mut PcapFindings) -> bool {
+fn inspect_tcp(
+    src_port: u16,
+    dst_port: u16,
+    payload: &[u8],
+    protocols: Protocols,
+    out: &mut PcapFindings,
+) -> bool {
     if payload.is_empty() {
         return false;
     }
     let mut consumed = false;
-    if is_http_port(src_port) || is_http_port(dst_port) || starts_http(payload) {
+    if protocols.http && (is_http_port(src_port) || is_http_port(dst_port) || starts_http(payload))
+    {
         inspect_http(payload, out);
         consumed = true;
     }
-    if src_port == 443 || dst_port == 443 || looks_like_tls_clienthello(payload) {
+    if protocols.tls && (src_port == 443 || dst_port == 443 || looks_like_tls_clienthello(payload))
+    {
         inspect_tls_sni(payload, out);
         consumed = true;
     }
@@ -761,7 +822,7 @@ mod tests {
             ),
         ];
         let data = pcap_file(&pkts);
-        let f = parse_bytes(&data, true).unwrap();
+        let f = parse_bytes(&data, Protocols::all()).unwrap();
         assert!(has(&f.hits, IocType::Domain, "evil.example"));
         assert!(has(&f.hits, IocType::Ipv4, "203.0.113.9"));
     }
@@ -779,7 +840,7 @@ mod tests {
             0x0800,
         );
         let data = pcap_file(&[pkt]);
-        let f = parse_bytes(&data, true).unwrap();
+        let f = parse_bytes(&data, Protocols::all()).unwrap();
         assert!(has(
             &f.hits,
             IocType::Url,
@@ -829,13 +890,13 @@ mod tests {
             0x0800,
         );
         let data = pcap_file(&[pkt]);
-        let f = parse_bytes(&data, true).unwrap();
+        let f = parse_bytes(&data, Protocols::all()).unwrap();
         assert!(has(&f.hits, IocType::Domain, "c2.bad.test"));
     }
 
     #[test]
     fn rejects_non_pcap() {
-        assert!(parse_bytes(b"hello there", true).is_err());
+        assert!(parse_bytes(b"hello there", Protocols::all()).is_err());
     }
 
     // ---- PCAPNG fixtures -------------------------------------------------
@@ -910,7 +971,7 @@ mod tests {
         ng.extend_from_slice(&ng_idb(1)); // Ethernet
         ng.extend_from_slice(&ng_epb(0, &pkt));
 
-        let f = parse_bytes(&ng, true).unwrap();
+        let f = parse_bytes(&ng, Protocols::all()).unwrap();
         assert!(has(
             &f.hits,
             IocType::Url,
@@ -936,7 +997,55 @@ mod tests {
         ng.extend_from_slice(&ng_idb(101)); // raw IP
         ng.extend_from_slice(&ng_epb(1, &raw_ip_pkt));
 
-        let f = parse_bytes(&ng, true).unwrap();
+        let f = parse_bytes(&ng, Protocols::all()).unwrap();
         assert!(has(&f.hits, IocType::Domain, "raw.evil.example"));
+    }
+
+    #[test]
+    fn protocol_selection_restricts_extraction() {
+        let body = b"GET /gate HTTP/1.1\r\nHost: updates.evil.example\r\n\r\n";
+        let pkt = eth(
+            &ipv4(
+                [192, 168, 1, 5],
+                [203, 0, 113, 50],
+                6,
+                &tcp(50001, 80, body),
+            ),
+            0x0800,
+        );
+        let data = pcap_file(&[pkt]);
+
+        // Only IP: we get addresses, no HTTP URL/domain from the protocol layer.
+        let mut only_ip = Protocols::none();
+        only_ip.ip = true;
+        let f = parse_bytes(&data, only_ip).unwrap();
+        assert!(has(&f.hits, IocType::Ipv4, "192.168.1.5"));
+        assert!(!has(
+            &f.hits,
+            IocType::Url,
+            "http://updates.evil.example/gate"
+        ));
+        // A specific subset was requested, so payloads of unselected protocols
+        // are not handed to the text scanner.
+        assert!(f.payloads.is_empty());
+
+        // HTTP enabled but IP disabled: URL/domain present, no IP addresses.
+        let mut only_http = Protocols::none();
+        only_http.http = true;
+        let f = parse_bytes(&data, only_http).unwrap();
+        assert!(has(
+            &f.hits,
+            IocType::Url,
+            "http://updates.evil.example/gate"
+        ));
+        assert!(!has(&f.hits, IocType::Ipv4, "192.168.1.5"));
+        assert!(f.payloads.is_empty());
+
+        // Default (all): unparsed protocols still fall back to the text scanner.
+        let mut no_http = Protocols::all();
+        no_http.http = false;
+        no_http.tls = false;
+        let f = parse_bytes(&data, no_http).unwrap();
+        assert!(!f.payloads.is_empty());
     }
 }

@@ -168,12 +168,18 @@ handshakes, not just whatever happens to appear as text:
 ```sh
 io-seeker capture.pcap
 io-seeker capture.pcap --pcap          # force PCAP parsing
+io-seeker capture.pcap --pcap-protocols dns,http   # only these layers
 ```
 
 PCAP files are detected automatically by their magic bytes, so the flag isn't
 usually needed. It supports Ethernet (with optional VLAN), raw IP, and Linux
 cooked captures, over IPv4/IPv6 and TCP/UDP. Both classic PCAP and PCAPNG are
 supported.
+
+By default every layer is extracted (IP addresses, DNS, HTTP, TLS SNI) and any
+payload a protocol parser doesn't consume is passed to the normal text scanner.
+`--pcap-protocols` narrows this to specific layers (`ip`, `dns`, `http`, `tls`);
+when set, unselected protocols aren't text-scanned either.
 
 **Filter the results**
 
@@ -220,6 +226,7 @@ io-seeker report.txt --format json | jq '.[] | .value'
 | `--min-len <N>` | Minimum string length for `--strings` (default 4) |
 | `--utf16` | Also detect UTF-16LE/BE strings (needs `--strings`) |
 | `--pcap` | Parse a PCAP/PCAPNG capture and extract protocol-level IOCs |
+| `--pcap-protocols <LAYERS>` | Restrict PCAP extraction to `ip`, `dns`, `http`, `tls` (default: all) |
 | `--only <TYPE,...>` | Keep only these IOC types (e.g. `--only url,domain`) |
 | `--exclude <TYPE,...>` | Drop these IOC types (e.g. `--exclude domain,email`) |
 | `--min-count <N>` | Drop indicators seen fewer than N times |
