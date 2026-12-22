@@ -12,13 +12,14 @@ pub struct ReportMeta {
     pub scan_mode: String,
 }
 
-const GROUPS: [(IocType, &str); 10] = [
+const GROUPS: [(IocType, &str); 11] = [
     (IocType::Url, "URLs"),
     (IocType::Domain, "Domains"),
     (IocType::Email, "Email addresses"),
     (IocType::Ipv4, "IPv4"),
     (IocType::IpPort, "IPv4 with port"),
     (IocType::Ipv6, "IPv6"),
+    (IocType::Ja3, "JA3 fingerprints"),
     (IocType::Cve, "CVEs"),
     (IocType::Sha256, "SHA-256"),
     (IocType::Sha1, "SHA-1"),
@@ -316,7 +317,9 @@ fn defang_value(value: &str, kind: IocType) -> String {
             }
             v
         }
-        IocType::Sha256 | IocType::Sha1 | IocType::Md5 | IocType::Cve => value.to_string(),
+        IocType::Sha256 | IocType::Sha1 | IocType::Md5 | IocType::Cve | IocType::Ja3 => {
+            value.to_string()
+        }
     }
 }
 

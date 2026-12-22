@@ -654,7 +654,7 @@ fn inspect_tcp(
     }
     if protocols.tls && (src_port == 443 || dst_port == 443 || looks_like_tls_clienthello(payload))
     {
-        inspect_tls_sni(payload, out);
+        inspect_tls_clienthello(payload, out);
         consumed = true;
     }
     consumed
@@ -714,8 +714,9 @@ fn looks_like_tls_clienthello(payload: &[u8]) -> bool {
     payload.len() > 5 && payload[0] == 0x16 && payload[1] == 0x03
 }
 
-/// Parse a TLS ClientHello and pull out the SNI host name.
-fn inspect_tls_sni(payload: &[u8], out: &mut PcapFindings) {
+/// Parse a TLS ClientHello: pull out the SNI host name and compute the JA3
+/// fingerprint (MD5 of `version,ciphers,extensions,curves,point_formats`).
+fn inspect_tls_clienthello(payload: &[u8], out: &mut PcapFindings) {
     if payload.len() < 5 || payload[0] != 0x16 {
         return;
     }
@@ -729,7 +730,10 @@ fn inspect_tls_sni(payload: &[u8], out: &mut PcapFindings) {
     if payload[rec_start] != 0x01 {
         return;
     }
-    // Skip handshake header (4), version (2), random (32).
+    // ClientHello: version(2), random(32), then session id.
+    let Some(client_version) = u16_at(payload, rec_start + 4, Endian::Big) else {
+        return;
+    };
     let mut off = rec_start + 4 + 2 + 32;
     if off + 1 > rec_end {
         return;
@@ -740,9 +744,20 @@ fn inspect_tls_sni(payload: &[u8], out: &mut PcapFindings) {
     if off + 2 > rec_end {
         return;
     }
-    // cipher_suites
+    // cipher_suites (2-byte length, then N * 2-byte suite ids)
     let cs_len = u16_at(payload, off, Endian::Big).unwrap_or(0) as usize;
-    off += 2 + cs_len;
+    let cs_start = off + 2;
+    let cs_end = (cs_start + cs_len).min(rec_end);
+    let mut ciphers: Vec<u16> = Vec::new();
+    let mut c = cs_start;
+    while c + 2 <= cs_end {
+        let v = u16_at(payload, c, Endian::Big).unwrap_or(0);
+        if !is_grease(v) {
+            ciphers.push(v);
+        }
+        c += 2;
+    }
+    off = cs_end;
     if off + 1 > rec_end {
         return;
     }
@@ -756,6 +771,9 @@ fn inspect_tls_sni(payload: &[u8], out: &mut PcapFindings) {
     let ext_total = u16_at(payload, off, Endian::Big).unwrap_or(0) as usize;
     off += 2;
     let ext_end = (off + ext_total).min(rec_end);
+    let mut extensions: Vec<u16> = Vec::new();
+    let mut curves: Vec<u16> = Vec::new();
+    let mut point_formats: Vec<u8> = Vec::new();
     while off + 4 <= ext_end {
         let ext_type = u16_at(payload, off, Endian::Big).unwrap_or(0);
         let ext_len = u16_at(payload, off + 2, Endian::Big).unwrap_or(0) as usize;
@@ -763,13 +781,82 @@ fn inspect_tls_sni(payload: &[u8], out: &mut PcapFindings) {
         if body + ext_len > ext_end {
             break;
         }
-        if ext_type == 0x0000
-            && let Some(name) = parse_sni(payload, body, ext_len)
-        {
-            out.add(IocType::Domain, name.to_ascii_lowercase());
+        if !is_grease(ext_type) {
+            extensions.push(ext_type);
+        }
+        match ext_type {
+            0x0000 => {
+                if let Some(name) = parse_sni(payload, body, ext_len) {
+                    out.add(IocType::Domain, name.to_ascii_lowercase());
+                }
+            }
+            0x000a => {
+                // supported_groups: 2-byte list length, then 2-byte group ids.
+                let list_len = u16_at(payload, body, Endian::Big).unwrap_or(0) as usize;
+                let mut g = body + 2;
+                let g_end = (body + 2 + list_len).min(body + ext_len);
+                while g + 2 <= g_end {
+                    let v = u16_at(payload, g, Endian::Big).unwrap_or(0);
+                    if !is_grease(v) {
+                        curves.push(v);
+                    }
+                    g += 2;
+                }
+            }
+            0x000b => {
+                // ec_point_formats: 1-byte list length, then 1-byte formats.
+                let list_len = *payload.get(body).unwrap_or(&0) as usize;
+                let start = body + 1;
+                let end = (start + list_len).min(body + ext_len);
+                point_formats.extend_from_slice(&payload[start.min(payload.len())..end]);
+            }
+            _ => {}
         }
         off = body + ext_len;
     }
+
+    // JA3 string and hash.
+    let ja3_string = format!(
+        "{},{},{},{},{}",
+        client_version,
+        join_u16(&ciphers),
+        join_u16(&extensions),
+        join_u16(&curves),
+        join_u8(&point_formats),
+    );
+    let ja3 = md5_hex(ja3_string.as_bytes());
+    out.add(IocType::Ja3, ja3);
+}
+
+/// TLS GREASE values (RFC 8701) have the form 0x?a?a (both bytes equal,
+/// low nibble 0xa). These are ignored in JA3.
+fn is_grease(v: u16) -> bool {
+    (v & 0x0f0f) == 0x0a0a && (v >> 8) == (v & 0xff)
+}
+
+fn join_u16(v: &[u16]) -> String {
+    v.iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn join_u8(v: &[u8]) -> String {
+    v.iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Lowercase hex MD5 of `data`, used for the JA3 fingerprint.
+fn md5_hex(data: &[u8]) -> String {
+    use md5::{Digest, Md5};
+    let digest = Md5::digest(data);
+    let mut s = String::with_capacity(32);
+    for b in digest {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
 }
 
 fn parse_sni(ext: &[u8], body: usize, ext_len: usize) -> Option<String> {
@@ -1177,6 +1264,63 @@ mod tests {
         let data = pcap_file(&[pkt]);
         let f = parse_bytes(&data, Protocols::all()).unwrap();
         assert!(has(&f.hits, IocType::Domain, "c2.bad.test"));
+        // JA3 = md5("771,47,0,,")
+        assert!(has(
+            &f.hits,
+            IocType::Ja3,
+            "6169fabc98e3e6c9690301eaf306d632"
+        ));
+    }
+
+    #[test]
+    fn computes_ja3_from_clienthello_extensions() {
+        // Build a ClientHello with supported_groups (0x000a) and
+        // ec_point_formats (0x000b) extensions, plus a cipher list.
+        let mut ext = Vec::new();
+        // supported_groups: list len 4, groups 0x001d (x25519), 0x0017 (secp256r1)
+        ext.extend_from_slice(&be16(0x000a));
+        ext.extend_from_slice(&be16(6));
+        ext.extend_from_slice(&be16(4));
+        ext.extend_from_slice(&be16(0x001d));
+        ext.extend_from_slice(&be16(0x0017));
+        // ec_point_formats: list len 1, format 0
+        ext.extend_from_slice(&be16(0x000b));
+        ext.extend_from_slice(&be16(2));
+        ext.push(1);
+        ext.push(0);
+
+        let mut body = vec![0x03, 0x03];
+        body.extend(std::iter::repeat_n(0u8, 32));
+        body.push(0); // session id len
+        body.extend_from_slice(&be16(4)); // two cipher suites
+        body.extend_from_slice(&be16(0xc02f));
+        body.extend_from_slice(&be16(0x1301));
+        body.extend_from_slice(&[1, 0]); // compression
+        body.extend_from_slice(&be16(ext.len() as u16));
+        body.extend_from_slice(&ext);
+
+        let mut hs = vec![1u8];
+        hs.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        hs.extend_from_slice(&body);
+        let mut rec = vec![0x16, 0x03, 0x01];
+        rec.extend_from_slice(&be16(hs.len() as u16));
+        rec.extend_from_slice(&hs);
+
+        let pkt = eth(
+            &ipv4(
+                [192, 168, 1, 5],
+                [198, 51, 100, 7],
+                6,
+                &tcp(50002, 443, &rec),
+            ),
+            0x0800,
+        );
+        let data = pcap_file(&[pkt]);
+        let f = parse_bytes(&data, Protocols::all()).unwrap();
+        // JA3 string: version 771, ciphers 49199-4865, extensions 10-11,
+        // curves 29-23, point_formats 0
+        let expected = md5_hex(b"771,49199-4865,10-11,29-23,0");
+        assert!(has(&f.hits, IocType::Ja3, &expected));
     }
 
     #[test]
