@@ -79,6 +79,10 @@ struct Cli {
     /// In PCAP mode, only extract these protocol layers (default: all)
     #[arg(long, value_enum, value_delimiter = ',', requires = "pcap")]
     pcap_protocols: Vec<PcapProtocol>,
+
+    /// Print a per-flow (TCP/UDP) summary instead of IOC results
+    #[arg(long, conflicts_with_all = ["demo", "strings", "only", "exclude", "min_count"])]
+    flows: bool,
 }
 
 fn build_protocols(selected: &[PcapProtocol]) -> pcap::Protocols {
@@ -99,8 +103,23 @@ fn build_protocols(selected: &[PcapProtocol]) -> pcap::Protocols {
     p
 }
 
+fn run_flows(cli: &Cli) -> Result<()> {
+    let path = cli
+        .target
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("--flows needs a PCAP file path (not stdin)"))?;
+    let flows = scanner::scan_pcap_flows(path)?;
+    match &cli.output {
+        Some(out) => output::render_flows_file(&flows, &cli.format, out),
+        None => output::render_flows(&flows, &cli.format),
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if cli.flows {
+        return run_flows(&cli);
+    }
     let mode = if cli.pcap {
         scanner::ScanMode::Pcap
     } else if cli.strings {

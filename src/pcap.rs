@@ -15,6 +15,33 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 /// One indicator found in a protocol field (value already normalised).
 pub type ProtoHit = (IocType, String);
 
+/// A unidirectional TCP/UDP flow as observed in the capture.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FlowKey {
+    pub proto: &'static str,
+    pub src: String,
+    pub src_port: u16,
+    pub dst: String,
+    pub dst_port: u16,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FlowStats {
+    pub packets: usize,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Flow {
+    pub proto: &'static str,
+    pub src: String,
+    pub src_port: u16,
+    pub dst: String,
+    pub dst_port: u16,
+    pub packets: usize,
+    pub bytes: usize,
+}
+
 /// Which protocol layers to extract indicators from during a PCAP scan.
 ///
 /// Disabling a protocol also means its payloads are not consumed by that parser,
@@ -69,11 +96,66 @@ pub struct PcapFindings {
     /// Application payloads that were NOT consumed by a protocol parser, to be
     /// scanned by the regular text scanner (e.g. SMTP bodies, arbitrary data).
     pub payloads: Vec<Vec<u8>>,
+    /// Per-flow packet/byte counts.
+    pub flows: HashMap<FlowKey, FlowStats>,
 }
 
 impl PcapFindings {
     fn add(&mut self, kind: IocType, value: String) {
         *self.hits.entry((kind, value)).or_insert(0) += 1;
+    }
+
+    fn record_flow(
+        &mut self,
+        proto: &'static str,
+        src: &str,
+        src_port: u16,
+        dst: &str,
+        dst_port: u16,
+        bytes: usize,
+    ) {
+        let key = FlowKey {
+            proto,
+            src: src.to_string(),
+            src_port,
+            dst: dst.to_string(),
+            dst_port,
+        };
+        let entry = self.flows.entry(key).or_default();
+        entry.packets += 1;
+        entry.bytes += bytes;
+    }
+
+    /// Flatten and sort the collected flows into a stable, user-facing list.
+    pub fn flow_list(&self) -> Vec<Flow> {
+        let mut list: Vec<Flow> = self
+            .flows
+            .iter()
+            .map(|(k, v)| Flow {
+                proto: k.proto,
+                src: k.src.clone(),
+                src_port: k.src_port,
+                dst: k.dst.clone(),
+                dst_port: k.dst_port,
+                packets: v.packets,
+                bytes: v.bytes,
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            b.byte_count()
+                .cmp(&a.byte_count())
+                .then_with(|| a.src.cmp(&b.src))
+                .then_with(|| a.src_port.cmp(&b.src_port))
+                .then_with(|| a.dst.cmp(&b.dst))
+                .then_with(|| a.dst_port.cmp(&b.dst_port))
+        });
+        list
+    }
+}
+
+impl Flow {
+    pub fn byte_count(&self) -> usize {
+        self.bytes
     }
 }
 
@@ -345,20 +427,18 @@ fn parse_ipv4(ip: &[u8], protocols: Protocols, out: &mut PcapFindings) {
     if ihl < 20 || ip.len() < ihl {
         return;
     }
-    // Only count IPs for packets that actually carry data so we don't count
-    // every SYN/ACK handshake as another occurrence.
     let protocol = ip[9];
     let frag = u16_at(ip, 6, Endian::Big).unwrap_or(0);
     if frag & 0x1fff == 0
         && let Some(payload) = l4_payload(protocol, &ip[ihl..])
     {
+        let src = Ipv4Addr::new(ip[12], ip[13], ip[14], ip[15]).to_string();
+        let dst = Ipv4Addr::new(ip[16], ip[17], ip[18], ip[19]).to_string();
         if protocols.ip && (!payload.is_empty() || protocol == 17 || protocol == 6) {
-            let src = Ipv4Addr::new(ip[12], ip[13], ip[14], ip[15]).to_string();
-            let dst = Ipv4Addr::new(ip[16], ip[17], ip[18], ip[19]).to_string();
-            out.add(IocType::Ipv4, src);
-            out.add(IocType::Ipv4, dst);
+            out.add(IocType::Ipv4, src.clone());
+            out.add(IocType::Ipv4, dst.clone());
         }
-        dispatch_l4(protocol, &ip[ihl..], payload, protocols, out);
+        dispatch_l4(protocol, &ip[ihl..], payload, &src, &dst, protocols, out);
     }
 }
 
@@ -372,13 +452,13 @@ fn parse_ipv6(ip: &[u8], protocols: Protocols, out: &mut PcapFindings) {
     s.copy_from_slice(&ip[8..24]);
     d.copy_from_slice(&ip[24..40]);
     if let Some(payload) = l4_payload(protocol, &ip[40..]) {
+        let src = Ipv6Addr::from(s).to_string();
+        let dst = Ipv6Addr::from(d).to_string();
         if protocols.ip && (!payload.is_empty() || protocol == 17 || protocol == 6) {
-            let src = Ipv6Addr::from(s).to_string();
-            let dst = Ipv6Addr::from(d).to_string();
-            out.add(IocType::Ipv6, src);
-            out.add(IocType::Ipv6, dst);
+            out.add(IocType::Ipv6, src.clone());
+            out.add(IocType::Ipv6, dst.clone());
         }
-        dispatch_l4(protocol, &ip[40..], payload, protocols, out);
+        dispatch_l4(protocol, &ip[40..], payload, &src, &dst, protocols, out);
     }
 }
 
@@ -421,12 +501,30 @@ fn dispatch_l4(
     protocol: u8,
     l4: &[u8],
     payload: &[u8],
+    src_ip: &str,
+    dst_ip: &str,
     protocols: Protocols,
     out: &mut PcapFindings,
 ) {
     let Some((src_port, dst_port)) = l4_ports(protocol, l4) else {
         return;
     };
+    // Record the flow for TCP/UDP (unidirectional flow key).
+    let proto_name = match protocol {
+        6 => "TCP",
+        17 => "UDP",
+        _ => "",
+    };
+    if !proto_name.is_empty() {
+        out.record_flow(
+            proto_name,
+            src_ip,
+            src_port,
+            dst_ip,
+            dst_port,
+            payload.len(),
+        );
+    }
     let mut consumed = false;
     match protocol {
         17 => {
@@ -847,6 +945,41 @@ mod tests {
             "http://updates.evil.example/gate?id=9"
         ));
         assert!(has(&f.hits, IocType::Domain, "updates.evil.example"));
+    }
+
+    #[test]
+    fn records_tcp_flows_with_packet_and_byte_counts() {
+        let body = b"GET /gate HTTP/1.1\r\nHost: a.example\r\n\r\n";
+        let p1 = eth(
+            &ipv4(
+                [192, 168, 1, 5],
+                [203, 0, 113, 50],
+                6,
+                &tcp(50001, 80, body),
+            ),
+            0x0800,
+        );
+        let p2 = eth(
+            &ipv4(
+                [192, 168, 1, 5],
+                [203, 0, 113, 50],
+                6,
+                &tcp(50001, 80, b"second"),
+            ),
+            0x0800,
+        );
+        let data = pcap_file(&[p1, p2]);
+        let f = parse_bytes(&data, Protocols::all()).unwrap();
+        let flows = f.flow_list();
+        assert_eq!(flows.len(), 1);
+        let flow = &flows[0];
+        assert_eq!(flow.proto, "TCP");
+        assert_eq!(flow.src, "192.168.1.5");
+        assert_eq!(flow.src_port, 50001);
+        assert_eq!(flow.dst, "203.0.113.50");
+        assert_eq!(flow.dst_port, 80);
+        assert_eq!(flow.packets, 2);
+        assert_eq!(flow.bytes, body.len() + b"second".len());
     }
 
     #[test]

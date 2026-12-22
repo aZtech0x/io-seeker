@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-22
+
+### Added
+- `--flows` for PCAP captures: prints a per-flow (TCP/UDP) summary with
+  source/destination endpoints, packet and byte counts, instead of IOCs.
+  Supported in plain, JSON, CSV and Markdown output.
+- Release workflow now builds and attaches binaries for Linux (x86_64, aarch64),
+  macOS (Intel, Apple Silicon) and Windows (x86_64).
+- `CONTRIBUTING.md`, pull request template and bug/feature issue templates.
+- `cargo audit` (rustsec/audit-check) job in CI.
+
 ## [0.9.0] - 2026-12-22
 
 ### Added
@@ -118,7 +129,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.10.0
 [0.9.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.9.0
 [0.8.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.8.0
 [0.7.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.7.0
