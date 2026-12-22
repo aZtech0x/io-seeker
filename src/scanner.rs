@@ -837,9 +837,7 @@ fn normalize(kind: IocType, raw: &str, do_refang: bool) -> Option<String> {
                 None
             }
         }
-        IocType::Sha256 | IocType::Sha1 | IocType::Md5 | IocType::Ja3 => {
-            Some(raw.to_ascii_lowercase())
-        }
+        IocType::Sha256 | IocType::Sha1 | IocType::Md5 => Some(raw.to_ascii_lowercase()),
     }
 }
 

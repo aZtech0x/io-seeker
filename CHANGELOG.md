@@ -7,15 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.13.0] - 2026-12-22
+## [0.14.0] - 2026-12-22
 
-### Added
-- JA3 TLS fingerprints from PCAP TLS ClientHello messages: an MD5 of
-  `version,ciphers,extensions,curves,point_formats` (GREASE values excluded),
-  reported as a `ja3` indicator and filterable with `--only ja3`.
-
-### Changed
-- Added the `md-5` (RustCrypto) dependency for JA3 fingerprint hashing.
+### Removed
+- Reverted JA3 TLS fingerprinting (added in 0.13.0) and the `md-5` dependency.
+  The PCAP parser still extracts TLS SNI hostnames; JA3 can be revisited later
+  behind an optional flag if it's needed.
 
 ## [0.12.0] - 2026-12-22
 
@@ -160,8 +157,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.13.0...HEAD
-[0.13.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.13.0
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.14.0
 [0.12.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.12.0
 [0.11.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.11.0
 [0.10.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.10.0
