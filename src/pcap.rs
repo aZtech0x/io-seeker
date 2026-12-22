@@ -1,4 +1,4 @@
-//! Dependency-free, minimal parser for classic (libpcap) capture files.
+//! Dependency-free, minimal parser for PCAP / PCAPNG capture files.
 //!
 //! It understands the common case: Ethernet (optionally 802.1Q VLAN) carrying
 //! IPv4 or IPv6 over TCP or UDP. From each packet it extracts protocol-level

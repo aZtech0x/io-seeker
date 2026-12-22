@@ -13,6 +13,9 @@ tells you how many times each one shows up.
 
 It's a single Rust binary with no runtime dependencies. It reads files in chunks
 so it won't blow up on large inputs, and it never modifies what you give it.
+The dependency list is deliberately small — general-purpose crates only (CLI,
+parsing, serialisation, parallelism), no cryptography or heavyweight format
+libraries — so there's little to audit and the binary stays lean.
 
 ## What it finds
 
@@ -167,7 +170,7 @@ io-seeker incident-notes.txt --format markdown --defang -o report.md
 
 **Scan a pcap for indicators**
 
-Point it at a classic (libpcap) capture and it reads the protocol fields directly
+Point it at a PCAP or PCAPNG capture and it reads the protocol fields directly
 as well as the payloads — so you get IPs from the IP headers, DNS queries and
 answers, the `Host` + path of HTTP requests, and the SNI hostname from TLS
 handshakes, not just whatever happens to appear as text:
@@ -262,7 +265,7 @@ The markdown report is put together with incident-handling documentation in mind
   the report reminds the reader to handle it per their organisation's
   classification requirements.
 - Inputs are opened read-only and never changed.
-- `--strings` mode is noted in the report metadata.
+- `--strings` and `--pcap` modes are noted in the report metadata.
 
 This tool helps with documentation; it doesn't replace your organisation's
 incident response plan or reporting obligations.
