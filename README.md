@@ -6,69 +6,69 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org)
 
-Fast, safe, multi-threaded **Indicator of Compromise (IOC) extractor** written in Rust.
+io-seeker pulls Indicators of Compromise (IOCs) out of text, files, or a directory
+full of them. Point it at a threat report, a log file, or a pcap, and it finds the
+URLs, domains, IPs and hashes, tidies up things like `hxxps://evil[.]example`, and
+tells you how many times each one shows up.
 
-`io-seeker` scans text, files, or directories (or piped stdin) and extracts common
-IOCs, refanging common threat-report obfuscation (e.g. `hxxps://evil[.]example`),
-counting each unique indicator.
+It's a single Rust binary with no runtime dependencies. It reads files in chunks
+so it won't blow up on large inputs, and it never modifies what you give it.
 
-## Indicators detected
+## What it finds
 
 | Type | Example |
 |---|---|
 | IPv4 address | `192.168.1.1` |
 | IPv6 address | `2001:db8::1` |
-| Domain / hostname | `evil.example` |
+| Domain | `evil.example` |
 | Email address | `hunter@evil.example` |
 | URL | `https://evil.example/payload?x=1` |
 | MD5 hash | `d41d8cd98f00b204e9800998ecf8427e` |
 | SHA-1 hash | `da39a3ee5e6b4b0d3255bfef95601890afd80709` |
 | SHA-256 hash | `e3b0c44298fc1c149afbf4c8996fb924...` |
 
-**Refanging:** `hxxp://` / `hxxps://`, `[.]`, `[:]`, `(.)`, `[dot]`, `[@]`,
-`[at]` are normalized back to their real form before deduplication (matched
-case-insensitively).
+Defanged indicators are turned back into their real form before they're counted.
+That covers `hxxp://` / `hxxps://`, `[.]`, `[:]`, `(.)`, `[dot]`, `(dot)`, `[@]`
+and `[at]`, and it's case-insensitive, so `HXXPS://Evil[.]Example` is handled too.
 
-Domain extraction uses a curated TLD allowlist so filenames such as `report.txt`
-or `script.py` are not reported as domains.
+Domains are checked against a list of common TLDs, so filenames like `report.txt`
+or `script.py` don't end up reported as domains.
 
-## Usage
+## Try it
+
+No setup needed to see what it does:
 
 ```sh
-# Scan a file
+io-seeker --demo
+```
+
+That runs a built-in sample of defanged indicators and prints the result.
+
+## How to use it
+
+```sh
+# Scan a single file
 io-seeker report.txt
 
-# Scan a directory recursively
+# Scan a directory recursively (files are scanned in parallel)
 io-seeker ./samples
 
-# Read from stdin
+# Pipe something in
 cat report.txt | io-seeker
+grep -i "blocked" firewall.log | io-seeker
 
-# Output formats: plain (default), json, csv, markdown (alias: md)
+# Pick a different output format
 io-seeker report.txt --format json
 io-seeker report.txt --format csv
+
+# Write to a file instead of the terminal
 io-seeker report.txt --format markdown -o report.md
-
-# Defang indicators in plain/markdown output for safe sharing
-io-seeker report.txt --format markdown --defang -o report.md
-
-# Write to a file instead of stdout (stdout is the default)
-io-seeker report.txt -o /path/to/iocs.json --format json
-
-# Try it instantly with a built-in sample
-io-seeker --demo
-
-# Scan printable strings inside binaries/dumps (opt-in; raw scan is the default)
-io-seeker malware.exe --strings
-io-seeker malware.exe --strings --min-len 6
-io-seeker malware.exe --strings --utf16
 ```
 
 ## Example output
 
-Plain output is grouped by indicator type and annotated with a heuristic
-`[tag]` for indicators worth a closer look (`[defanged]`, `[ip_url]`,
-`[external]`, `[local]`):
+By default you get a grouped list, with a tag next to indicators worth a closer
+look:
 
 ```
 $ io-seeker --demo
@@ -101,95 +101,113 @@ MD5 (1)
   d41d8cd98f00b204e9800998ecf8427e  x1
 ```
 
-The `suspicion` tags are deterministic, offline heuristics (not reputation
-verdicts): `defanged` (obfuscated in the source), `ip_url` (URL host is a raw
-IPv4), `external` (public routable IP), `local` (private/loopback/link-local IP).
-Hash-only rows have no tag.
+The tags are quick, offline guesses — they're not a reputation lookup:
 
-### Markdown report for pasting into tickets or chat
+- `defanged` — it was obfuscated in the source, usually a sign it came from intel.
+- `ip_url` — the URL points at a raw IP address rather than a name.
+- `external` — a public, routable IP.
+- `local` — a private, loopback, link-local or otherwise non-routable IP.
 
-`--format markdown` (`md`) produces a self-contained report with source,
-generation time, tool version, a summary table, and grouped indicator tables:
+Hashes don't get a tag.
 
-```md
-# IOC Report
+## Use cases
 
-| Field | Value |
-|---|---|
-| Source | `report.txt` |
-| Generated (UTC) | `2026-12-21T23:49:49Z` |
-| Tool | io-seeker `0.4.0` |
-| Unique indicators | 12 |
-| Defanged | yes |
+A few ways people tend to use it:
 
-> Suspicion labels are offline heuristics, not reputation verdicts. Validate
-> indicators before blocking or acting on them. ...
-
-## URLs
-
-| Indicator | Hits | Suspicion |
-|---|---:|---|
-| `hxxps://evil[.]example/beacon` | 1 | defanged |
-```
-
-## Documentation and handling practices
-
-The report format is designed with common Australian Government / ASD ACSC
-incident-response and event-logging documentation practices in mind:
-
-- **Time:** generation time is recorded in UTC using ISO 8601
-  (`YYYY-MM-DDTHH:MM:SSZ`).
-- **Provenance:** the input source and tool version are recorded in the report.
-- **Confidence vs. verdict:** `suspicion` labels are offline heuristics; the
-  report states they are not reputation verdicts and must be validated before
-  blocking or actioning.
-- **Safe sharing:** `--defang` obfuscates indicators (`hxxps://`, `[.]`, `[@]`,
-  `[:]`) so a report can be pasted into documentation without creating live
-  links; the report states to handle it per your organisation's
-  classification/TLP requirements.
-- **Evidence handling:** inputs are opened read-only and never modified; write
-  reports to a separate file with `-o`.
-
-This tool supports documentation; it does not replace your organisation's
-incident-response plan, classification markings, or reporting obligations.
-
-JSON:
-
-```json
-[
-  { "kind": "url", "value": "https://evil.example/a", "count": 1, "suspicion": "defanged" },
-  { "kind": "ipv4", "value": "1.2.3.4", "count": 1, "suspicion": "external" }
-]
-```
-
-## Binary / strings mode
-
-By default the scanner reads raw bytes (unchanged in 0.5.0). For binaries, memory
-dumps, firmware, or other files with binary noise, `--strings` extracts printable
-strings first and scans those instead:
-
-- `--strings` — extract runs of printable ASCII (default min length 4).
-- `--min-len <N>` — minimum string length (default 4).
-- `--utf16` — also detect UTF-16LE/BE strings (e.g. PowerShell logs, Windows
-  event logs, registry exports), which the raw scanner does not match.
-
-The scan mode is recorded in Markdown reports (e.g. `strings (min_len=4, utf16=false)`).
-
-## Design notes
-
-- **Bounded memory:** input is streamed in 4 MiB chunks with a 128-byte overlap
-  window so matches spanning chunk boundaries are detected exactly once. No file
-  is fully mapped, so there is no `unsafe` and no risk of `SIGBUS` on truncated
-  files.
-- **Parallelism:** directory scans run across CPU cores with `rayon`.
-- **Linear-time regexes:** uses `regex`'s guaranteed-linear automata, no
-  backtracking.
-- **Stable output:** results are sorted by hit count, then kind, then value.
-
-## Build & test
+**Pull IOCs out of a threat report or blog post**
 
 ```sh
-cargo build --release
+io-seeker threat-report.txt
+```
+
+Or pipe a webpage straight in:
+
+```sh
+curl -s https://example.com/blog/post | io-seeker
+```
+
+**Get a shareable report for a ticket or chat**
+
+`--format markdown` produces a self-contained report — source, time, version, a
+summary table and grouped indicator tables — that you can paste into Jira, Slack
+or a document.
+
+```sh
+io-seeker incident-notes.txt --format markdown -o report.md
+```
+
+And if the report is going somewhere it might be clicked, `--defang` rewrites the
+indicators back to `hxxps://` and `[.]` form:
+
+```sh
+io-seeker incident-notes.txt --format markdown --defang -o report.md
+```
+
+**Scan a pcap for indicators**
+
+PCAPs are read as raw bytes, so any IOC that appears as text in a payload (HTTP
+requests, DNS names in queries, SMTP bodies and so on) is picked up:
+
+```sh
+io-seeker capture.pcap
+```
+
+**Dig IOCs out of a binary or memory dump**
+
+Most of a binary is noise, so `--strings` extracts printable strings first and
+scans those:
+
+```sh
+io-seeker malware.exe --strings
+
+# ignore short junk strings
+io-seeker malware.exe --strings --min-len 6
+
+# also pick up UTF-16 text (Windows logs, PowerShell transcripts, registry exports)
+io-seeker malware.exe --strings --utf16
+```
+
+**Feed results into something else**
+
+`--format json` gives you a clean array you can hand to `jq` or a script:
+
+```sh
+io-seeker report.txt --format json | jq '.[] | .value'
+```
+
+## Flags
+
+| Flag | What it does |
+|---|---|
+| `--demo` | Scan a built-in sample instead of a file |
+| `-f, --format <FORMAT>` | `plain` (default), `json`, `csv`, or `markdown` (alias `md`) |
+| `-o, --output <FILE>` | Write to a file instead of stdout |
+| `--defang` | Rewrite indicators in plain/markdown output so they're safe to share |
+| `--strings` | Extract printable strings first, then scan those |
+| `--min-len <N>` | Minimum string length for `--strings` (default 4) |
+| `--utf16` | Also detect UTF-16LE/BE strings (needs `--strings`) |
+
+## Reports and safe handling
+
+The markdown report is put together with incident-handling documentation in mind:
+
+- Times are recorded in UTC, ISO 8601 (`YYYY-MM-DDTHH:MM:SSZ`).
+- The input source and tool version are included so the report stands on its own.
+- Tags are clearly labelled as heuristics, not verdicts — validate before you block
+  or act on anything.
+- `--defang` keeps indicators from being live links when a report is shared, and
+  the report reminds the reader to handle it per their organisation's
+  classification requirements.
+- Inputs are opened read-only and never changed.
+- `--strings` mode is noted in the report metadata.
+
+This tool helps with documentation; it doesn't replace your organisation's
+incident response plan or reporting obligations.
+
+## Build it yourself
+
+```sh
+cargo build --release     # binary at target/release/io-seeker
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
