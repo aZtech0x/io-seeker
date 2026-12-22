@@ -19,10 +19,12 @@ so it won't blow up on large inputs, and it never modifies what you give it.
 | Type | Example |
 |---|---|
 | IPv4 address | `192.168.1.1` |
+| IPv4 with port | `203.0.113.9:8080` |
 | IPv6 address | `2001:db8::1` |
 | Domain | `evil.example` |
 | Email address | `hunter@evil.example` |
 | URL | `https://evil.example/payload?x=1` |
+| CVE | `CVE-2021-44228` |
 | MD5 hash | `d41d8cd98f00b204e9800998ecf8427e` |
 | SHA-1 hash | `da39a3ee5e6b4b0d3255bfef95601890afd80709` |
 | SHA-256 hash | `e3b0c44298fc1c149afbf4c8996fb924...` |
@@ -32,7 +34,10 @@ That covers `hxxp://` / `hxxps://`, `[.]`, `[:]`, `(.)`, `[dot]`, `(dot)`, `[@]`
 and `[at]`, and it's case-insensitive, so `HXXPS://Evil[.]Example` is handled too.
 
 Domains are checked against a list of common TLDs, so filenames like `report.txt`
-or `script.py` don't end up reported as domains.
+or `script.py` don't end up reported as domains. The scheme and host of URLs are
+lowercased before counting, so `https://EVIL.example/Path` and
+`https://evil.example/Path` count as one indicator (the path keeps its case).
+Tor `.onion` addresses are reported as domains.
 
 ## Install
 

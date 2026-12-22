@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-22
+
+### Added
+- `CVE` identifiers (e.g. `CVE-2021-44228`), normalised to upper case.
+- `ip:port` indicators (e.g. `203.0.113.9:8080`), tagged local/external by IP.
+
+### Changed
+- URL scheme and host are lowercased before counting, so case-only variants
+  dedupe to one indicator; the path/query keep their original case.
+
+### Notes
+- Tor `.onion` addresses were already captured as domains (no separate type).
+
 ## [0.10.0] - 2026-12-22
 
 ### Added
@@ -129,7 +142,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.11.0
 [0.10.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.10.0
 [0.9.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.9.0
 [0.8.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.8.0
