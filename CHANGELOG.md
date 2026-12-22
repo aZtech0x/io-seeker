@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+### Added
+- `--strings` (opt-in) to extract printable strings before scanning — useful for
+  binaries, memory dumps and firmware. Raw byte scanning remains the default.
+- `--min-len <N>` to set the minimum string length for `--strings` (default 4).
+- `--utf16` to also detect UTF-16LE/BE strings in `--strings` mode.
+- Markdown reports record the scan mode in their metadata table.
+
+### Changed
+- `scan_target` now takes a `ScanMode`; the default `Raw` behaviour is unchanged.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added
@@ -65,7 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.4.0
 [0.3.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.3.0
 [0.2.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.2.0

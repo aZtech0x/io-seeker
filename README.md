@@ -51,6 +51,11 @@ io-seeker report.txt -o /path/to/iocs.json --format json
 
 # Try it instantly with a built-in sample
 io-seeker --demo
+
+# Scan printable strings inside binaries/dumps (opt-in; raw scan is the default)
+io-seeker malware.exe --strings
+io-seeker malware.exe --strings --min-len 6
+io-seeker malware.exe --strings --utf16
 ```
 
 ## Example output
@@ -150,6 +155,19 @@ JSON:
   { "kind": "ipv4", "value": "1.2.3.4", "count": 1, "suspicion": "external" }
 ]
 ```
+
+## Binary / strings mode
+
+By default the scanner reads raw bytes (unchanged in 0.5.0). For binaries, memory
+dumps, firmware, or other files with binary noise, `--strings` extracts printable
+strings first and scans those instead:
+
+- `--strings` — extract runs of printable ASCII (default min length 4).
+- `--min-len <N>` — minimum string length (default 4).
+- `--utf16` — also detect UTF-16LE/BE strings (e.g. PowerShell logs, Windows
+  event logs, registry exports), which the raw scanner does not match.
+
+The scan mode is recorded in Markdown reports (e.g. `strings (min_len=4, utf16=false)`).
 
 ## Design notes
 
