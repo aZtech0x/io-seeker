@@ -1,4 +1,5 @@
 use crate::models::{ExtractedIoc, IocType, Suspicion};
+use crate::pcap;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use regex::bytes::Regex;
@@ -25,6 +26,9 @@ pub enum ScanMode {
     Raw,
     /// Extract printable strings first, then scan those.
     Strings { min_len: usize, utf16: bool },
+    /// Parse a classic PCAP capture and extract protocol-level indicators
+    /// (DNS, HTTP, TLS SNI) plus scan the application payloads.
+    Pcap,
 }
 
 struct Patterns {
@@ -429,8 +433,47 @@ fn scan_file(path: &Path, mode: ScanMode) -> Result<HashMap<(IocType, String), H
     if !metadata.is_file() {
         return Ok(HashMap::new());
     }
+    if is_pcap_mode(mode, path)? {
+        return scan_pcap_file(path);
+    }
     let mut reader = io::BufReader::with_capacity(CHUNK_BYTES, file);
     scan_reader(&mut reader, mode)
+}
+
+/// True when the mode is `Pcap`, or when the file starts with a PCAP magic
+/// number (auto-detection), so a capture is handled correctly even without
+/// passing `--pcap`.
+fn is_pcap_mode(mode: ScanMode, path: &Path) -> Result<bool> {
+    if matches!(mode, ScanMode::Pcap) {
+        return Ok(true);
+    }
+    // In Raw mode, auto-detect a PCAP by its first four bytes.
+    if matches!(mode, ScanMode::Raw) {
+        let mut f = File::open(path)?;
+        let mut head = [0u8; 4];
+        let n = f.read(&mut head)?;
+        return Ok(n == 4 && pcap::is_pcap(&head));
+    }
+    Ok(false)
+}
+
+/// Parse a PCAP file, merging protocol-field hits and scanning payloads.
+fn scan_pcap_file(path: &Path) -> Result<HashMap<(IocType, String), Hit>> {
+    let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
+    let findings = pcap::parse(file, true)?;
+    let mut counts: HashMap<(IocType, String), Hit> = HashMap::new();
+    for ((kind, value), count) in findings.hits {
+        counts.entry((kind, value)).or_default().merge(Hit {
+            count,
+            defanged: false,
+        });
+    }
+    // Also run the text scanner over each application payload for anything
+    // the protocol parsers don't cover (e.g. URLs in SMTP or arbitrary data).
+    for payload in &findings.payloads {
+        merge_counts(&mut counts, scan_text(payload, 0, 0, false));
+    }
+    Ok(counts)
 }
 
 /// Scan an arbitrary byte stream in bounded chunks, carrying an overlap window
@@ -503,6 +546,11 @@ fn scan_slice(
                 merge_counts(&mut counts, scan_text(&extracted, 0, 0, true));
             }
             counts
+        }
+        ScanMode::Pcap => {
+            // PCAP is handled at the file level; scanning a raw slice as text
+            // is the sensible fallback if this is ever reached directly.
+            scan_text(data, base, previous_end, false)
         }
     }
 }

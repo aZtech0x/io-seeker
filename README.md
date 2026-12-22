@@ -145,12 +145,20 @@ io-seeker incident-notes.txt --format markdown --defang -o report.md
 
 **Scan a pcap for indicators**
 
-PCAPs are read as raw bytes, so any IOC that appears as text in a payload (HTTP
-requests, DNS names in queries, SMTP bodies and so on) is picked up:
+Point it at a classic (libpcap) capture and it reads the protocol fields directly
+as well as the payloads — so you get IPs from the IP headers, DNS queries and
+answers, the `Host` + path of HTTP requests, and the SNI hostname from TLS
+handshakes, not just whatever happens to appear as text:
 
 ```sh
 io-seeker capture.pcap
+io-seeker capture.pcap --pcap          # force PCAP parsing
 ```
+
+PCAP files are detected automatically by their magic bytes, so the flag isn't
+usually needed. It supports Ethernet (with optional VLAN), raw IP, and Linux
+cooked captures, over IPv4/IPv6 and TCP/UDP. Classic `/pcap` only — PCAPNG is
+not parsed yet.
 
 **Dig IOCs out of a binary or memory dump**
 
@@ -186,6 +194,7 @@ io-seeker report.txt --format json | jq '.[] | .value'
 | `--strings` | Extract printable strings first, then scan those |
 | `--min-len <N>` | Minimum string length for `--strings` (default 4) |
 | `--utf16` | Also detect UTF-16LE/BE strings (needs `--strings`) |
+| `--pcap` | Parse a classic PCAP and extract protocol-level IOCs |
 
 ## Reports and safe handling
 

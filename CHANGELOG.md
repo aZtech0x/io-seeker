@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-22
+
+### Added
+- `--pcap` (auto-detected by magic bytes) to parse classic libpcap captures and
+  extract protocol-level IOCs: IP source/destination, DNS query names and
+  A/AAAA/CNAME answers, HTTP `Host` + request path as a URL, and TLS ClientHello
+  SNI hostnames. Unparsed payloads still go through the text scanner.
+- Supports Ethernet (with optional 802.1Q VLAN), raw IP, and Linux cooked (SLL)
+  link types over IPv4/IPv6 and TCP/UDP. PCAPNG is not supported yet.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added
@@ -77,7 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bounded-memory chunked streaming scanner (no `unsafe`, no `mmap`).
 - Unit tests for refanging, detection, boundaries, and chunk-boundary handling.
 
-[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/aZtech0x/io-seeker/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.4.0
 [0.3.0]: https://github.com/aZtech0x/io-seeker/releases/tag/v0.3.0
