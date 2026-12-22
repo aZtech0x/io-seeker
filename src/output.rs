@@ -9,6 +9,7 @@ pub struct ReportMeta {
     pub generated_utc: String,
     pub tool_version: String,
     pub defang: bool,
+    pub scan_mode: String,
 }
 
 const GROUPS: [(IocType, &str); 8] = [
@@ -119,6 +120,7 @@ fn render_markdown<W: Write>(out: &mut W, iocs: &[ExtractedIoc], meta: &ReportMe
         md_code(&meta.generated_utc)
     )?;
     writeln!(out, "| Tool | io-seeker {} |", md_code(&meta.tool_version))?;
+    writeln!(out, "| Scan mode | {} |", md_code(&meta.scan_mode))?;
     writeln!(out, "| Unique indicators | {} |", iocs.len())?;
     writeln!(
         out,
@@ -299,6 +301,7 @@ mod tests {
             generated_utc: "2026-12-21T00:00:00Z".into(),
             tool_version: "0.4.0".into(),
             defang: false,
+            scan_mode: "raw".into(),
         }
     }
 

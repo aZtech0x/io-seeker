@@ -33,14 +33,34 @@ struct Cli {
     /// Defang indicators in plain/markdown output for safe sharing
     #[arg(long)]
     defang: bool,
+
+    /// Extract printable strings first, then scan those (for binaries/dumps)
+    #[arg(long)]
+    strings: bool,
+
+    /// Minimum string length for --strings
+    #[arg(long, default_value_t = 4)]
+    min_len: usize,
+
+    /// Also detect UTF-16LE/BE strings in --strings mode
+    #[arg(long, requires = "strings")]
+    utf16: bool,
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let mode = if cli.strings {
+        scanner::ScanMode::Strings {
+            min_len: cli.min_len.max(1),
+            utf16: cli.utf16,
+        }
+    } else {
+        scanner::ScanMode::Raw
+    };
     let iocs = if cli.demo {
         scanner::scan_demo()
     } else {
-        scanner::scan_target(cli.target.as_deref())?
+        scanner::scan_target(cli.target.as_deref(), mode)?
     };
     let source = if cli.demo {
         "built-in demo sample".to_string()
@@ -49,11 +69,18 @@ fn main() -> Result<()> {
     } else {
         "stdin".to_string()
     };
+    let scan_mode = match mode {
+        scanner::ScanMode::Raw => "raw".to_string(),
+        scanner::ScanMode::Strings { min_len, utf16 } => {
+            format!("strings (min_len={}, utf16={})", min_len, utf16)
+        }
+    };
     let meta = output::ReportMeta {
         source,
         generated_utc: output::utc_now_iso8601(),
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
         defang: cli.defang,
+        scan_mode,
     };
     match &cli.output {
         Some(path) => output::render_file(&iocs, &cli.format, path, &meta)?,

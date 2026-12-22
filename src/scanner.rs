@@ -18,6 +18,15 @@ const CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// straddles a chunk boundary (e.g. a 64-char SHA256) is still detected.
 const OVERLAP_BYTES: usize = 128;
 
+/// How input bytes are turned into text before IOC matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanMode {
+    /// Scan the raw bytes as-is (the default; unchanged behaviour).
+    Raw,
+    /// Extract printable strings first, then scan those.
+    Strings { min_len: usize, utf16: bool },
+}
+
 struct Patterns {
     ipv4: Regex,
     ipv4_defanged: Regex,
@@ -246,7 +255,7 @@ const ALLOWED_TLDS: &[&str] = &[
 ];
 
 /// Auto-detects whether input is stdin, a single file, or a directory
-pub fn scan_target(target: Option<&Path>) -> Result<Vec<ExtractedIoc>> {
+pub fn scan_target(target: Option<&Path>, mode: ScanMode) -> Result<Vec<ExtractedIoc>> {
     let mut counts: HashMap<(IocType, String), Hit> = HashMap::new();
 
     match target {
@@ -262,10 +271,10 @@ pub fn scan_target(target: Option<&Path>) -> Result<Vec<ExtractedIoc>> {
             // Stream piped stdin through the bounded chunk scanner.
             let stdin = io::stdin();
             let mut locked = stdin.lock();
-            merge_counts(&mut counts, scan_reader(&mut locked)?);
+            merge_counts(&mut counts, scan_reader(&mut locked, mode)?);
         }
         Some(path) if path.is_file() => {
-            merge_counts(&mut counts, scan_file(path)?);
+            merge_counts(&mut counts, scan_file(path, mode)?);
         }
         Some(path) if path.is_dir() => {
             let files: Vec<PathBuf> = WalkDir::new(path)
@@ -278,7 +287,7 @@ pub fn scan_target(target: Option<&Path>) -> Result<Vec<ExtractedIoc>> {
             // Scan all files across CPU cores in parallel
             let results: Vec<HashMap<(IocType, String), Hit>> = files
                 .par_iter()
-                .filter_map(|file| scan_file(file).ok())
+                .filter_map(|file| scan_file(file, mode).ok())
                 .collect();
 
             for map in results {
@@ -414,20 +423,20 @@ pub fn scan_demo() -> Vec<ExtractedIoc> {
     finalize(scan_bytes(DEMO_TEXT.as_bytes()))
 }
 
-fn scan_file(path: &Path) -> Result<HashMap<(IocType, String), Hit>> {
+fn scan_file(path: &Path, mode: ScanMode) -> Result<HashMap<(IocType, String), Hit>> {
     let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Ok(HashMap::new());
     }
     let mut reader = io::BufReader::with_capacity(CHUNK_BYTES, file);
-    scan_reader(&mut reader)
+    scan_reader(&mut reader, mode)
 }
 
 /// Scan an arbitrary byte stream in bounded chunks, carrying an overlap window
 /// across boundaries so matches split between chunks are not detected twice and
 /// not lost. No `unsafe`.
-fn scan_reader<R: Read>(reader: &mut R) -> Result<HashMap<(IocType, String), Hit>> {
+fn scan_reader<R: Read>(reader: &mut R, mode: ScanMode) -> Result<HashMap<(IocType, String), Hit>> {
     let mut counts = HashMap::new();
     let mut chunk = vec![0u8; CHUNK_BYTES];
     let mut carry: Vec<u8> = Vec::with_capacity(OVERLAP_BYTES);
@@ -451,7 +460,10 @@ fn scan_reader<R: Read>(reader: &mut R) -> Result<HashMap<(IocType, String), Hit
         // in the previous window. The previous window ended at `previous_end`
         // (absolute). Match absolute span is [carry_start + start, carry_start + end).
         // It is new iff it ends beyond `previous_end`.
-        merge_counts(&mut counts, scan_slice(&window, carry_start, previous_end));
+        merge_counts(
+            &mut counts,
+            scan_slice(&window, carry_start, previous_end, mode),
+        );
 
         previous_end = carry_start + window.len() as u64;
 
@@ -469,13 +481,41 @@ fn scan_reader<R: Read>(reader: &mut R) -> Result<HashMap<(IocType, String), Hit
 #[cfg_attr(not(test), allow(dead_code))]
 fn scan_bytes(data: &[u8]) -> HashMap<(IocType, String), Hit> {
     // Whole-buffer scan: every match is new (previous_end = 0).
-    scan_slice(data, 0, 0)
+    scan_slice(data, 0, 0, ScanMode::Raw)
 }
 
 /// Scan `data`, which starts at absolute stream offset `base`, counting only
 /// matches whose absolute end offset is greater than `previous_end` (i.e. they
 /// were not already fully contained in a previously scanned window).
-fn scan_slice(data: &[u8], base: u64, previous_end: u64) -> HashMap<(IocType, String), Hit> {
+fn scan_slice(
+    data: &[u8],
+    base: u64,
+    previous_end: u64,
+    mode: ScanMode,
+) -> HashMap<(IocType, String), Hit> {
+    match mode {
+        ScanMode::Raw => scan_text(data, base, previous_end, false),
+        ScanMode::Strings { min_len, utf16 } => {
+            let mut counts = HashMap::new();
+            for extracted in extract_strings(data, min_len, utf16) {
+                // String mode has no cross-chunk overlap semantics; each
+                // extracted string is scanned independently and fully.
+                merge_counts(&mut counts, scan_text(&extracted, 0, 0, true));
+            }
+            counts
+        }
+    }
+}
+
+/// Core matcher over a text window. `strings_mode` relaxes the `\b` boundaries
+/// to whitespace/edge boundaries so hostnames and URLs embedded in strings
+/// (e.g. `host=evil[.]example`) are still found.
+fn scan_text(
+    data: &[u8],
+    base: u64,
+    previous_end: u64,
+    strings_mode: bool,
+) -> HashMap<(IocType, String), Hit> {
     let p = patterns();
     let mut local_counts: HashMap<(IocType, String), Hit> = HashMap::new();
 
@@ -498,6 +538,9 @@ fn scan_slice(data: &[u8], base: u64, previous_end: u64) -> HashMap<(IocType, St
             if abs_end <= previous_end {
                 continue;
             }
+            if strings_mode && !strings_boundaries_ok(data, mat.start(), mat.end(), kind) {
+                continue;
+            }
             if kind == IocType::Ipv6 && !ipv6_boundaries_ok(data, mat.start(), mat.end()) {
                 continue;
             }
@@ -515,6 +558,87 @@ fn scan_slice(data: &[u8], base: u64, previous_end: u64) -> HashMap<(IocType, St
         }
     }
     local_counts
+}
+
+/// In strings mode, `\b` is too strict when an IOC is glued to punctuation in a
+/// string (e.g. `host=evil.example`, `url: https://x/a`). A match is accepted
+/// when it is not immediately embedded in a run of identifier characters
+/// (letters/digits) — i.e. the character before/after is not alphanumeric.
+/// URLs and emails are exempt from the left check because schemes/`@` already
+/// delimit them.
+fn strings_boundaries_ok(data: &[u8], start: usize, end: usize, kind: IocType) -> bool {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric();
+    let left_ok = start == 0
+        || match kind {
+            IocType::Url | IocType::Email => true,
+            _ => !is_ident(data[start - 1]),
+        };
+    let right_ok = end == data.len()
+        || match kind {
+            IocType::Url | IocType::Email => true,
+            _ => !is_ident(data[end]),
+        };
+    left_ok && right_ok
+}
+
+/// Extract printable ASCII strings of at least `min_len` bytes from `data`.
+/// When `utf16` is enabled, also detects UTF-16LE/BE text and returns it as
+/// UTF-8 so the patterns can match it.
+fn extract_strings(data: &[u8], min_len: usize, utf16: bool) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    if utf16 {
+        extract_utf16(data, min_len, &mut out);
+    }
+    let mut run: Vec<u8> = Vec::new();
+    for &b in data {
+        if is_printable(b) {
+            run.push(b);
+        } else {
+            if run.len() >= min_len {
+                out.push(std::mem::take(&mut run));
+            } else {
+                run.clear();
+            }
+        }
+    }
+    if run.len() >= min_len {
+        out.push(run);
+    }
+    out
+}
+
+fn is_printable(b: u8) -> bool {
+    // Printable ASCII plus tab; exclude control bytes and the NUL bytes used by
+    // UTF-16 so UTF-16 text is handled by the dedicated path.
+    matches!(b, 0x20..=0x7e | b'\t')
+}
+
+/// Detect UTF-16LE or UTF-16BE runs and emit them as UTF-8 strings.
+fn extract_utf16(data: &[u8], min_len: usize, out: &mut Vec<Vec<u8>>) {
+    for big_endian in [false, true] {
+        let mut decoded: Vec<u8> = Vec::new();
+        let mut i = 0;
+        while i + 1 < data.len() {
+            let (lo, hi) = if big_endian {
+                (data[i + 1], data[i])
+            } else {
+                (data[i], data[i + 1])
+            };
+            if hi == 0 && is_printable(lo) {
+                decoded.push(lo);
+            } else {
+                if decoded.len() >= min_len {
+                    out.push(std::mem::take(&mut decoded));
+                } else {
+                    decoded.clear();
+                }
+            }
+            i += 2;
+        }
+        if decoded.len() >= min_len {
+            out.push(decoded);
+        }
+    }
 }
 
 /// Validate and canonicalise a raw regex match for the given IOC type.
@@ -727,7 +851,7 @@ mod tests {
         data.extend(std::iter::repeat_n(b'y', CHUNK_BYTES + 10));
 
         let mut cursor = std::io::Cursor::new(data);
-        let found = scan_reader(&mut cursor).unwrap();
+        let found = scan_reader(&mut cursor, ScanMode::Raw).unwrap();
         assert_eq!(found.get(&(IocType::Sha256, sha)).map(|h| h.count), Some(1));
     }
 
@@ -837,5 +961,65 @@ mod tests {
     #[test]
     fn refang_is_case_insensitive() {
         assert_eq!(refang("HXXPS://Evil[.]Example"), "https://Evil.Example");
+    }
+
+    fn scan_strings(data: &[u8], min_len: usize, utf16: bool) -> HashMap<(IocType, String), Hit> {
+        scan_slice(data, 0, 0, ScanMode::Strings { min_len, utf16 })
+    }
+
+    #[test]
+    fn strings_mode_finds_ioc_inside_binary() {
+        // Binary padding with NULs/high bytes and a URL embedded in the middle.
+        let mut data = vec![0u8; 64];
+        data.extend_from_slice(b"\x00\x01\x02https://evil.example/beacon\x00\xff\xfe");
+        data.extend(vec![0u8; 64]);
+
+        // Raw mode sees it too, but strings mode should as well.
+        let found = scan_strings(&data, 4, false);
+        assert!(found.contains_key(&(IocType::Url, "https://evil.example/beacon".to_string())));
+    }
+
+    #[test]
+    fn strings_mode_min_len_filters_short_runs() {
+        // "1.2.3.4" is 7 chars; require min_len 8 so it is not extracted.
+        let found = scan_strings(b"\x001.2.3.4\x00", 8, false);
+        assert!(!found.keys().any(|(k, _)| *k == IocType::Ipv4));
+
+        let found = scan_strings(b"\x001.2.3.4\x00", 4, false);
+        assert!(found.contains_key(&(IocType::Ipv4, "1.2.3.4".to_string())));
+    }
+
+    #[test]
+    fn strings_mode_decodes_utf16le() {
+        // UTF-16LE encoding of "http://203.0.113.5/gate".
+        let text = "http://203.0.113.5/gate";
+        let mut data: Vec<u8> = vec![0xff, 0xfe]; // BOM (ignored as non-printable)
+        for ch in text.bytes() {
+            data.push(ch);
+            data.push(0);
+        }
+
+        let found = scan_strings(&data, 4, true);
+        assert!(found.contains_key(&(IocType::Url, "http://203.0.113.5/gate".to_string())));
+    }
+
+    #[test]
+    fn strings_mode_off_by_default_in_raw() {
+        // In raw mode UTF-16 text produces no matches; this documents the
+        // default (unchanged) behaviour.
+        let text = "http://203.0.113.5/gate";
+        let mut data: Vec<u8> = Vec::new();
+        for ch in text.bytes() {
+            data.push(ch);
+            data.push(0);
+        }
+        let found = scan_bytes(&data);
+        assert!(!found.keys().any(|(k, _)| *k == IocType::Url));
+    }
+
+    #[test]
+    fn strings_mode_handles_key_value_domains() {
+        let found = scan_strings(b"host=evil.example\x00", 4, false);
+        assert!(found.contains_key(&(IocType::Domain, "evil.example".to_string())));
     }
 }
