@@ -56,7 +56,7 @@ struct Cli {
     #[arg(long, requires = "strings")]
     utf16: bool,
 
-    /// Parse a classic PCAP capture and extract protocol-level IOCs (DNS, HTTP, TLS SNI)
+    /// Parse a PCAP/PCAPNG capture and extract protocol-level IOCs (DNS, HTTP, TLS SNI)
     #[arg(long, conflicts_with = "strings")]
     pcap: bool,
 

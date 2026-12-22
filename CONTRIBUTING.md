@@ -12,7 +12,9 @@ cargo test
 ```
 
 The tool has no runtime dependencies and builds with a recent stable Rust
-edition 2024 toolchain.
+edition 2024 toolchain. Dependencies are kept deliberately minimal — prefer the
+standard library or an existing crate over adding a new one, and avoid pulling
+in cryptography or heavyweight parsing crates unless there's a strong reason.
 
 ## Before you open a pull request
 
@@ -38,7 +40,7 @@ cargo test
 ## Code style
 
 - Prefer clarity over cleverness; the codebase is deliberately small and
-  dependency-free.
+  dependency-light (no `unsafe`, no crypto/format crates).
 - No `unsafe`. File reading is bounded (streamed in chunks) and never modifies
   input.
 - New IOC types should reuse the existing pipeline (`IocType`, `Suspicion`,

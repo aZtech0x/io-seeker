@@ -2,6 +2,12 @@
 name = "io-seeker"
 version = "0.14.0"
 edition = "2024"
+description = "Fast multi-threaded Indicator of Compromise (IOC) extractor"
+license = "MIT"
+repository = "https://github.com/aZtech0x/io-seeker"
+readme = "README.md"
+keywords = ["ioc", "security", "pcap", "dfir", "threat-intel"]
+categories = ["command-line-utilities", "parsing"]
 
 [dependencies]
 anyhow = "1.0"                                     # Clean error handling
