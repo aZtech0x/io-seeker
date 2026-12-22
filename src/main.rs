@@ -8,6 +8,15 @@ use clap::Parser;
 use models::{IocType, OutputFormat};
 use std::path::PathBuf;
 
+/// Protocol layers the PCAP parser can extract indicators from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum PcapProtocol {
+    Ip,
+    Dns,
+    Http,
+    Tls,
+}
+
 #[derive(Parser)]
 #[command(
     name = "io-seeker",
@@ -66,6 +75,28 @@ struct Cli {
     /// Keep indicators exactly as written (do not refang hxxp/[.] etc.)
     #[arg(long)]
     no_refang: bool,
+
+    /// In PCAP mode, only extract these protocol layers (default: all)
+    #[arg(long, value_enum, value_delimiter = ',', requires = "pcap")]
+    pcap_protocols: Vec<PcapProtocol>,
+}
+
+fn build_protocols(selected: &[PcapProtocol]) -> pcap::Protocols {
+    if selected.is_empty() {
+        return pcap::Protocols::all();
+    }
+    // A specific subset was requested: only extract from those layers, and do
+    // not fall back to text-scanning payloads of other protocols.
+    let mut p = pcap::Protocols::none();
+    for layer in selected {
+        match layer {
+            PcapProtocol::Ip => p.ip = true,
+            PcapProtocol::Dns => p.dns = true,
+            PcapProtocol::Http => p.http = true,
+            PcapProtocol::Tls => p.tls = true,
+        }
+    }
+    p
 }
 
 fn main() -> Result<()> {
@@ -83,7 +114,8 @@ fn main() -> Result<()> {
     let mut iocs = if cli.demo {
         scanner::scan_demo()
     } else {
-        scanner::scan_target(cli.target.as_deref(), mode, !cli.no_refang)?
+        let protocols = build_protocols(&cli.pcap_protocols);
+        scanner::scan_target(cli.target.as_deref(), mode, !cli.no_refang, protocols)?
     };
     let filter = scanner::Filter {
         only: cli.only,

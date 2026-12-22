@@ -263,6 +263,7 @@ pub fn scan_target(
     target: Option<&Path>,
     mode: ScanMode,
     refang: bool,
+    protocols: pcap::Protocols,
 ) -> Result<Vec<ExtractedIoc>> {
     let mut counts: HashMap<(IocType, String), Hit> = HashMap::new();
 
@@ -282,7 +283,7 @@ pub fn scan_target(
             merge_counts(&mut counts, scan_reader(&mut locked, mode, refang)?);
         }
         Some(path) if path.is_file() => {
-            merge_counts(&mut counts, scan_file(path, mode, refang)?);
+            merge_counts(&mut counts, scan_file(path, mode, refang, protocols)?);
         }
         Some(path) if path.is_dir() => {
             let mut files: Vec<PathBuf> = Vec::new();
@@ -301,7 +302,7 @@ pub fn scan_target(
             // stdout clean) after the parallel phase.
             let outcomes: Vec<Result<HashMap<(IocType, String), Hit>>> = files
                 .par_iter()
-                .map(|file| scan_file(file, mode, refang))
+                .map(|file| scan_file(file, mode, refang, protocols))
                 .collect();
             for outcome in outcomes {
                 match outcome {
@@ -467,14 +468,19 @@ pub fn scan_demo() -> Vec<ExtractedIoc> {
     finalize(scan_bytes(DEMO_TEXT.as_bytes()))
 }
 
-fn scan_file(path: &Path, mode: ScanMode, refang: bool) -> Result<HashMap<(IocType, String), Hit>> {
+fn scan_file(
+    path: &Path,
+    mode: ScanMode,
+    refang: bool,
+    protocols: pcap::Protocols,
+) -> Result<HashMap<(IocType, String), Hit>> {
     let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Ok(HashMap::new());
     }
     if is_pcap_mode(mode, path)? {
-        return scan_pcap_file(path, refang);
+        return scan_pcap_file(path, refang, protocols);
     }
     let mut reader = io::BufReader::with_capacity(CHUNK_BYTES, file);
     scan_reader(&mut reader, mode, refang)
@@ -498,9 +504,13 @@ fn is_pcap_mode(mode: ScanMode, path: &Path) -> Result<bool> {
 }
 
 /// Parse a PCAP file, merging protocol-field hits and scanning payloads.
-fn scan_pcap_file(path: &Path, refang: bool) -> Result<HashMap<(IocType, String), Hit>> {
+fn scan_pcap_file(
+    path: &Path,
+    refang: bool,
+    protocols: pcap::Protocols,
+) -> Result<HashMap<(IocType, String), Hit>> {
     let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
-    let findings = pcap::parse(file, true)?;
+    let findings = pcap::parse(file, protocols)?;
     let mut counts: HashMap<(IocType, String), Hit> = HashMap::new();
     for ((kind, value), count) in findings.hits {
         counts.entry((kind, value)).or_default().merge(Hit {
